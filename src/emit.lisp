@@ -12,15 +12,18 @@
     (setf (gethash key table) value))
   table)
 
-(defun type-json-schema (spec slot defs)
+(defun type-json-schema (spec slot defs &key (lengths t))
+  "JSON Schema for type SPEC of SLOT. LENGTHS NIL drops the slot's
+   :min-length / :max-length: they bound the container only
+   (schema-protocol 0.2.3), never its items."
   (let ((kind (type-kind spec)))
     (ecase kind
       (:any (make-hash-table :test #'equal))
       (:null (%js "type" "null"))
       (:string
        (let ((ht (%js "type" "string")))
-         (%set ht "minLength" (and slot (slot-min-length slot)))
-         (%set ht "maxLength" (and slot (slot-max-length slot)))
+         (%set ht "minLength" (and lengths slot (slot-min-length slot)))
+         (%set ht "maxLength" (and lengths slot (slot-max-length slot)))
          (when (and slot (slot-format slot))
            (setf (gethash "format" ht)
                  (string-downcase (symbol-name (slot-format slot)))))
@@ -44,15 +47,17 @@
       (:or
        (let ((ht (make-hash-table :test #'equal)))
          (setf (gethash "anyOf" ht)
-               (map 'vector (lambda (s) (type-json-schema s slot defs)) (type-args spec)))
+               (map 'vector (lambda (s) (type-json-schema s slot defs :lengths lengths))
+                    (type-args spec)))
          ht))
       ((:vector :list :sequence)
        (let ((ht (%js "type" "array"))
              (elt (sequence-element-type spec slot)))
-         (%set ht "minItems" (and slot (slot-min-length slot)))
-         (%set ht "maxItems" (and slot (slot-max-length slot)))
+         (%set ht "minItems" (and lengths slot (slot-min-length slot)))
+         (%set ht "maxItems" (and lengths slot (slot-max-length slot)))
          (when elt
-           (setf (gethash "items" ht) (type-json-schema elt slot defs)))
+           (setf (gethash "items" ht)
+                 (type-json-schema elt slot defs :lengths nil)))
          ht))
       (:nested
        (let* ((name spec)

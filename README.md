@@ -6,7 +6,7 @@ Same slot later: `schema-protocol-xsd`, …
 
 | System | Role | OCI |
 |--------|------|-----|
-| `schema-protocol-json` (`stack-schema-json`) | Draft-07 emit + load + compile → CLOS schema-class | **0.1.2** |
+| `schema-protocol-json` (`stack-schema-json`) | Draft-07 emit + load + compile → CLOS schema-class | **0.1.4** |
 
 `schema-protocol` owns models / validate / dump. This package owns **JSON Schema documents**.
 
@@ -36,6 +36,8 @@ Same slot later: `schema-protocol-xsd`, …
 | **Pydantic** | `model_json_schema` checklist | Import-as-Python-class DX |
 
 **Wave-1:** local `$ref` (`#/$defs/…`, `#/definitions/…`) only. `pattern` strings are ignored on compile (`schema-protocol` patterns are function designators). Tagged schemas emit OpenAPI `oneOf` + `discriminator`; compile rebuilds `:tag` + subclasses.
+
+Arrays (0.1.4): a sequence slot's `:min-length` / `:max-length` emit `minItems` / `maxItems` on the array only, as `schema-protocol` 0.2.3 checks them on the container. `items` keeps format and range, not the length.
 
 ## License
 
