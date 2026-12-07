@@ -10,3 +10,18 @@ on:
 jobs:
   test:
     uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
+
+  node-check:
+    # Cross-check against @hyperjump/json-schema and ajv (tests/node/README in the main README)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: tests/node/package-lock.json
+      - run: npm ci
+        working-directory: tests/node
+      - run: node check.mjs
+        working-directory: tests/node

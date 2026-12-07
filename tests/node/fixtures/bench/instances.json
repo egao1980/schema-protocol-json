@@ -1,0 +1,6 @@
+[
+  {"name": "Ada Lovelace", "age": 36, "email": "ada@example.com",
+   "address": {"street": "12 St James's Square", "zip": "SW1Y4"},
+   "tags": ["math", "engines"], "color": "blue", "note": null},
+  {"name": "", "age": -1, "address": {"street": "x"}, "tags": [], "color": "green", "extra": 1}
+]
