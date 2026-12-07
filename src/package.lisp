@@ -75,6 +75,40 @@
            #:json-schema-validator
            #:json-schema-validator-p
            #:json-schema-validation-error
-           #:draft-uri))
+           #:json-schema-validation-error-output
+           #:json-schema-invalid-schema
+           #:json-schema-invalid-schema-location
+           #:json-schema-regex-error
+           #:json-schema-regex-error-pattern
+           #:json-schema-unknown-dialect
+           #:json-schema-unknown-dialect-uri
+           #:json-schema-unknown-vocabulary
+           #:json-schema-unknown-vocabulary-uri
+           #:json-schema-limit-error
+           #:json-schema-limit-error-limit
+           #:json-schema-limit-error-value
+           #:json-schema-ref-cycle
+           #:json-schema-ref-cycle-ref
+           #:draft-uri
+           #:evaluate-instance
+           #:validator-draft
+           #:*default-draft*
+           #:*max-evaluation-depth*
+           ;; registry / resolver
+           #:schema-registry
+           #:make-schema-registry
+           #:register-schema
+           #:*schema-registry*
+           #:*metaschema-registry*
+           #:schema-resolver
+           #:offline-resolver
+           #:resolve-schema-uri
+           #:*schema-resolver*
+           ;; formats / regex
+           #:register-format-checker
+           #:*format-checkers*
+           #:ecma-regex->ppcre
+           #:*regex-property-resolver*
+           #:json-equal))
 
 (in-package #:schema-protocol-json)

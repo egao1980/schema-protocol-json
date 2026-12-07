@@ -1,0 +1,239 @@
+(in-package #:schema-protocol-json)
+
+;;; ECMA-262 (u flag) patterns on cl-ppcre.
+;;;
+;;; JSON Schema patterns are ECMA-262 regular expressions. cl-ppcre is
+;;; Perl-flavoured, so the pattern is rewritten first:
+;;;   \d \w \s \b and their negations  → ASCII / ECMA sets
+;;;   .                                → any char but line terminators
+;;;   $                                → end of input (Perl $ also matches before a final newline)
+;;;   \uXXXX, \u{X…}, surrogate pairs  → the code point
+;;;   \cX, \0, \v                      → the control character
+;;;   \p{…} / \P{…}                    → a Unicode property predicate (see *REGEX-PROPERTY-RESOLVER*)
+;;; Not translated: lookbehind with backreferences, ECMA-only quantifier edge cases.
+
+(defparameter +ecma-space-chars+
+  (coerce (mapcar #'code-char
+                  '(#x9 #xA #xB #xC #xD #x20 #xA0 #x1680 #x2000 #x2001 #x2002 #x2003
+                    #x2004 #x2005 #x2006 #x2007 #x2008 #x2009 #x200A #x2028 #x2029
+                    #x202F #x205F #x3000 #xFEFF))
+          'string))
+
+(defun %hex-char (code stream)
+  "Write code point CODE as a literal for cl-ppcre (escaped when special)."
+  (let ((c (code-char code)))
+    (when (find c "\\^$.|?*+()[]{}-/")
+      (write-char #\\ stream))
+    (write-char c stream)))
+
+(defun %class-items (kind stream)
+  "Write the members (no brackets) of ECMA class KIND (#\\d #\\w #\\s)."
+  (ecase kind
+    (#\d (write-string "0-9" stream))
+    (#\w (write-string "a-zA-Z0-9_" stream))
+    (#\s (loop for c across +ecma-space-chars+ do (%hex-char (char-code c) stream)))))
+
+(defparameter +general-categories+
+  '(("L" :lu :ll :lt :lm :lo) ("Letter" :lu :ll :lt :lm :lo)
+    ("LC" :lu :ll :lt) ("Cased_Letter" :lu :ll :lt)
+    ("Lu" :lu) ("Uppercase_Letter" :lu) ("Ll" :ll) ("Lowercase_Letter" :ll)
+    ("Lt" :lt) ("Titlecase_Letter" :lt) ("Lm" :lm) ("Modifier_Letter" :lm)
+    ("Lo" :lo) ("Other_Letter" :lo)
+    ("M" :mn :mc :me) ("Mark" :mn :mc :me) ("Combining_Mark" :mn :mc :me)
+    ("Mn" :mn) ("Nonspacing_Mark" :mn) ("Mc" :mc) ("Spacing_Mark" :mc)
+    ("Me" :me) ("Enclosing_Mark" :me)
+    ("N" :nd :nl :no) ("Number" :nd :nl :no)
+    ("Nd" :nd) ("Decimal_Number" :nd) ("digit" :nd)
+    ("Nl" :nl) ("Letter_Number" :nl) ("No" :no) ("Other_Number" :no)
+    ("P" :pc :pd :ps :pe :pi :pf :po) ("Punctuation" :pc :pd :ps :pe :pi :pf :po)
+    ("punct" :pc :pd :ps :pe :pi :pf :po)
+    ("Pc" :pc) ("Connector_Punctuation" :pc) ("Pd" :pd) ("Dash_Punctuation" :pd)
+    ("Ps" :ps) ("Open_Punctuation" :ps) ("Pe" :pe) ("Close_Punctuation" :pe)
+    ("Pi" :pi) ("Initial_Punctuation" :pi) ("Pf" :pf) ("Final_Punctuation" :pf)
+    ("Po" :po) ("Other_Punctuation" :po)
+    ("S" :sm :sc :sk :so) ("Symbol" :sm :sc :sk :so)
+    ("Sm" :sm) ("Math_Symbol" :sm) ("Sc" :sc) ("Currency_Symbol" :sc)
+    ("Sk" :sk) ("Modifier_Symbol" :sk) ("So" :so) ("Other_Symbol" :so)
+    ("Z" :zs :zl :zp) ("Separator" :zs :zl :zp)
+    ("Zs" :zs) ("Space_Separator" :zs) ("Zl" :zl) ("Line_Separator" :zl)
+    ("Zp" :zp) ("Paragraph_Separator" :zp)
+    ("C" :cc :cf :cs :co :cn) ("Other" :cc :cf :cs :co :cn)
+    ("Cc" :cc) ("Control" :cc) ("cntrl" :cc) ("Cf" :cf) ("Format" :cf)
+    ("Cs" :cs) ("Surrogate" :cs) ("Co" :co) ("Private_Use" :co)
+    ("Cn" :cn) ("Unassigned" :cn))
+  "ECMA-262 General_Category names (long, short, aliases) → categories.")
+
+(defun %property-predicate (name)
+  "\\p{NAME} → predicate through unicode-protocol (General_Category, Script)."
+  (let* ((eq (position #\= name))
+         (key (and eq (subseq name 0 eq)))
+         (value (if eq (subseq name (1+ eq)) name)))
+    (cond
+      ((or (null key) (member key '("General_Category" "gc") :test #'string=))
+       (let ((cats (cdr (assoc value +general-categories+ :test #'string=))))
+         (when cats
+           (lambda (ch)
+             (member (unicode-protocol:general-category ch) cats)))))
+      ((member key '("Script" "sc" "Script_Extensions" "scx") :test #'string=)
+       (let ((script (intern (string-upcase (substitute #\- #\_ value)) :keyword)))
+         (lambda (ch)
+           (eq (unicode-protocol:int-property ch :script) script)))))))
+
+(defvar *regex-property-resolver* #'%property-predicate
+  "Function NAME → predicate (character → boolean) for \\p{NAME}, or NIL.
+   Bound as cl-ppcre's *PROPERTY-RESOLVER* while scanners are created.
+   The default asks unicode-protocol (General_Category and Script).")
+
+(defun %read-hex (pattern start count)
+  (when (<= (+ start count) (length pattern))
+    (let ((s (subseq pattern start (+ start count))))
+      (when (every (lambda (c) (digit-char-p c 16)) s)
+        (parse-integer s :radix 16)))))
+
+(defun ecma-regex->ppcre (pattern)
+  "Translate ECMA-262 PATTERN to cl-ppcre syntax (a string)."
+  (let ((n (length pattern))
+        (i 0)
+        (in-class nil)
+        (class-start nil))
+    (with-output-to-string (out)
+      (labels ((peek (&optional (k 0))
+                 (let ((j (+ i k))) (and (< j n) (char pattern j))))
+               (unicode-escape ()
+                 ;; at "\u": i points to #\u
+                 (cond
+                   ((eql (peek 1) #\{)
+                    (let ((close (position #\} pattern :start i)))
+                      (unless close
+                        (error 'json-schema-regex-error :pattern pattern
+                                                        :cause "unterminated \\u{"))
+                      (let ((code (parse-integer pattern :start (+ i 2) :end close :radix 16)))
+                        (setf i (1+ close))
+                        code)))
+                   (t
+                    (let ((code (%read-hex pattern (1+ i) 4)))
+                      (cond
+                        ((null code) (incf i) (char-code #\u))
+                        (t
+                         (incf i 5)
+                         (when (and (<= #xD800 code #xDBFF)
+                                    (eql (peek) #\\) (eql (peek 1) #\u))
+                           (let ((lo (%read-hex pattern (+ i 2) 4)))
+                             (when (and lo (<= #xDC00 lo #xDFFF))
+                               (setf code (+ #x10000 (ash (- code #xD800) 10) (- lo #xDC00)))
+                               (incf i 6))))
+                         code))))))
+               (escape ()
+                 ;; i points at the char after the backslash
+                 (let ((c (peek)))
+                   (case c
+                     ((#\d #\w #\s)
+                      (incf i)
+                      (if in-class
+                          (%class-items c out)
+                          (progn (write-char #\[ out) (%class-items c out) (write-char #\] out))))
+                     ((#\D #\W #\S)
+                      (incf i)
+                      (let ((k (char-downcase c)))
+                        (if in-class
+                            ;; negated set inside a class: cl-ppcre's own escape
+                            (format out "\\~C" c)
+                            (progn (write-string "[^" out) (%class-items k out) (write-char #\] out)))))
+                     (#\b (incf i)
+                      (if in-class
+                          (%hex-char 8 out)
+                          (write-string "(?:(?<=[a-zA-Z0-9_])(?![a-zA-Z0-9_])|(?<![a-zA-Z0-9_])(?=[a-zA-Z0-9_]))" out)))
+                     (#\B (incf i)
+                      (write-string "(?:(?<=[a-zA-Z0-9_])(?=[a-zA-Z0-9_])|(?<![a-zA-Z0-9_])(?![a-zA-Z0-9_]))" out))
+                     (#\u (%hex-char (unicode-escape) out))
+                     (#\x (let ((code (%read-hex pattern (1+ i) 2)))
+                            (if code
+                                (progn (incf i 3) (%hex-char code out))
+                                (progn (incf i) (write-char #\x out)))))
+                     (#\c (let ((l (peek 1)))
+                            (if (and l (alpha-char-p l) (< (char-code l) 128))
+                                (progn (incf i 2) (%hex-char (mod (char-code l) 32) out))
+                                (progn (incf i) (write-string "\\\\c" out)))))
+                     (#\0 (incf i) (%hex-char 0 out))
+                     (#\t (incf i) (%hex-char 9 out))
+                     (#\n (incf i) (%hex-char 10 out))
+                     (#\v (incf i) (%hex-char 11 out))
+                     (#\f (incf i) (%hex-char 12 out))
+                     (#\r (incf i) (%hex-char 13 out))
+                     ((#\p #\P)
+                      (incf i)
+                      (cond
+                        ((eql (peek) #\{)
+                         (let ((close (position #\} pattern :start i)))
+                           (unless close
+                             (error 'json-schema-regex-error :pattern pattern
+                                                             :cause "unterminated \\p{"))
+                           (format out "\\~C{~A}" c (subseq pattern (1+ i) close))
+                           (setf i (1+ close))))
+                        (t (write-char c out))))
+                     (#\k (incf i) (write-string "\\k" out))
+                     ((nil) (error 'json-schema-regex-error :pattern pattern
+                                                            :cause "trailing backslash"))
+                     (t
+                      (incf i)
+                      (cond
+                        ((digit-char-p c)
+                         ;; backreference \1 … \9…
+                         (write-char #\\ out) (write-char c out))
+                        ((alphanumericp c)
+                         ;; ECMA (u flag) rejects unknown identity escapes
+                         (error 'json-schema-regex-error
+                                :pattern pattern
+                                :cause (format nil "invalid escape \\~C" c)))
+                        (t (%hex-char (char-code c) out))))))))
+        (loop while (< i n)
+              do (let ((c (peek)))
+                   (cond
+                     ((char= c #\\)
+                      (incf i)
+                      (escape))
+                     (in-class
+                      (cond
+                        ((and (char= c #\]) (not (eql i class-start)))
+                         (setf in-class nil)
+                         (incf i)
+                         (write-char #\] out))
+                        ((char= c #\[) (incf i) (write-string "\\[" out))
+                        (t (incf i) (write-char c out))))
+                     ((char= c #\[)
+                      (cond
+                        ((and (eql (peek 1) #\^) (eql (peek 2) #\]))
+                         (incf i 3) (write-string "[\\x{0}-\\x{10FFFF}]" out))
+                        ((eql (peek 1) #\])
+                         (incf i 2) (write-string "(?!)" out))
+                        (t
+                         (setf in-class t)
+                         (incf i)
+                         (write-char #\[ out)
+                         (when (eql (peek) #\^)
+                           (incf i) (write-char #\^ out))
+                         (setf class-start i))))
+                     ((char= c #\.)
+                      (incf i)
+                      (write-string "[^\\x{A}\\x{D}\\x{2028}\\x{2029}]" out))
+                     ((char= c #\$)
+                      (incf i)
+                      (write-string "\\z" out))
+                     (t (incf i) (write-char c out)))))
+        (when in-class
+          (error 'json-schema-regex-error :pattern pattern :cause "unterminated ["))))))
+
+(defun compile-ecma-regex (pattern)
+  "ECMA-262 PATTERN → cl-ppcre scanner. Signals JSON-SCHEMA-REGEX-ERROR.
+   Callers cache scanners per compiled validator."
+  (handler-case
+      (let ((cl-ppcre:*allow-named-registers* t)
+            (cl-ppcre:*property-resolver*
+              (or *regex-property-resolver* cl-ppcre:*property-resolver*)))
+        (cl-ppcre:create-scanner (ecma-regex->ppcre pattern)))
+    (json-schema-regex-error (e) (error e))
+    (error (e)
+      (error 'json-schema-regex-error :pattern pattern :cause e))))
+
+(defun regex-match-p (scanner string)
+  (and (cl-ppcre:scan scanner string) t))
