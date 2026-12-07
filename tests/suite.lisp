@@ -93,7 +93,7 @@
                                             (fr-failures result)))))))))
     (values req opt)))
 
-(defun run-suite (version &key (optional t))
+(defun run-json-suite (version &key (optional t))
   "Run the suite for VERSION (2020 2019 7 6 4). Returns (values required optional),
    lists of FILE-RESULT."
   (let ((draft (cdr (assoc version *suite-drafts*)))
@@ -119,7 +119,7 @@
   "Print per-draft, per-file pass counts. Returns an alist version → totals."
   (let ((summary '()))
     (dolist (v versions)
-      (multiple-value-bind (req opt) (run-suite v)
+      (multiple-value-bind (req opt) (run-json-suite v)
         (destructuring-bind (rp rf rs) (%totals req)
           (destructuring-bind (op of os) (%totals opt)
             (push (list v rp rf rs op of os) summary)

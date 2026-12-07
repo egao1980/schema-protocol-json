@@ -4,7 +4,9 @@ JSON Schema for [`schema-protocol`](https://github.com/egao1980/schema-protocol)
 
 | System | Role | OCI |
 |--------|------|-----|
-| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.2.0** |
+| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.3.0** |
+| `schema-protocol-json/formats` | Built-in `format` checkers on stack libraries | same package |
+| `schema-protocol-json/http` | Opt-in `http-resolver` for remote `$ref` (http-protocol) | same package |
 
 `schema-protocol` owns models / validate / dump. This package owns **JSON Schema documents**: it emits them from `defschema` classes, compiles them back to classes, and validates JSON values against them.
 
@@ -41,6 +43,15 @@ The official meta-schemas of all five drafts ship in `metaschemas/` and resolve 
 
 `*schema-resolver*` defaults to `offline-resolver`, which fetches nothing. A resolver is a function or a `schema-resolver` with a `resolve-schema-uri` method returning a JSON tree or `NIL`.
 
+Remote documents over HTTP(S) are opt-in: load `schema-protocol-json/http` and pass the resolver. It uses `http-protocol` with your `*http-backend*` (for example `http-backend-async`), caches per resolver, and can be limited to hosts and a size.
+
+```lisp
+(asdf:load-system "schema-protocol-json/http")
+(stack-schema-json:compile-validator schema
+  :resolver (stack-schema-json:make-http-resolver :allowed-hosts '("schemas.example.com")
+                                                  :max-bytes (* 1024 1024)))
+```
+
 ### Untrusted schemas and instances
 
 Errors are conditions with restarts:
@@ -60,25 +71,38 @@ Patterns are ECMA-262 (`u` flag). They run on cl-ppcre after a translation step:
 
 ### format
 
-`format` is an annotation by default (2019-09 and 2020-12 semantics). `:format-assertion t`, or the 2020-12 format-assertion vocabulary, turns it into an assertion through `*format-checkers*` (`register-format-checker`). The built-in checkers arrive in 0.3.0.
+`format` is an annotation by default (2019-09 and 2020-12 semantics). `:format-assertion t`, or the 2020-12 format-assertion vocabulary in a custom meta-schema, makes it an assertion through `*format-checkers*` (`register-format-checker`). Load `schema-protocol-json/formats` for the built-in checkers; each goes through the stack library that owns the syntax:
+
+| format | Library | Known gaps (issues) |
+|--------|---------|---------------------|
+| `date-time` `date` `time` | datetime-protocol | impossible dates, leap seconds, offset ranges, non-ASCII digits ([datetime-protocol#19](https://github.com/egao1980/datetime-protocol/issues/19)) |
+| `duration` | — | no ISO 8601 duration parser yet: annotation only (datetime-protocol#19) |
+| `ipv4` `ipv6` | ip-protocol | non-ASCII digits, IPv4-tail IPv6 ([ip-protocol#5](https://github.com/egao1980/ip-protocol/issues/5)) |
+| `hostname` `idn-hostname` | cl-stack-idna | bidi / joiner rules, A-label and length checks ([cl-stack-idna#6](https://github.com/egao1980/cl-stack-idna/issues/6)) |
+| `email` `idn-email` | mail-protocol | domain literals, label hyphens ([mail-protocol#25](https://github.com/egao1980/mail-protocol/issues/25)) |
+| `uri` `uri-reference` `iri` `iri-reference` | quri | lenient parse ([cl-stack#672](https://github.com/egao1980/cl-stack/issues/672)) |
+| `uri-template` | — | no RFC 6570 parser in the stack (cl-stack#672) |
+| `json-pointer` `relative-json-pointer` | json-patch | — |
+| `regex` | this package (ECMA-262 → cl-ppcre) | — |
+| `uuid` | 8-4-4-4-12 hex shape | — |
 
 ## Compliance: JSON-Schema-Test-Suite
 
 `tests/suite/` vendors [JSON-Schema-Test-Suite](https://github.com/json-schema-org/JSON-Schema-Test-Suite) at `e2a68a15` (2026-11-16, see `tests/suite/PIN`). `(asdf:test-system "schema-protocol-json")` runs every compatible case per draft and prints per-file counts; required tests must all pass.
 
-| Draft | Required | `optional/` | format-assertion cases (optional) |
+| Draft | Required | `optional/` | format-assertion cases, with `/formats` |
 |-------|----------|-------------|-----------------------------------|
-| 2020-12 | **1319 / 1319** | 179 / 202 | 286 / 767 |
-| 2019-09 | **1292 / 1292** | 164 / 187 | 284 / 751 |
-| draft-07 | **972 / 972** | 125 / 152 | 255 / 683 |
-| draft-06 | **878 / 878** | 103 / 112 | 132 / 340 |
-| draft-04 | **672 / 672** | 100 / 107 | 78 / 239 |
+| 2020-12 | **1319 / 1319** | 186 / 206 | 558 / 763 |
+| 2019-09 | **1292 / 1292** | 167 / 187 | 554 / 751 |
+| draft-07 | **972 / 972** | 128 / 152 | 511 / 683 |
+| draft-06 | **878 / 878** | 103 / 112 | 263 / 340 |
+| draft-04 | **672 / 672** | 100 / 107 | 194 / 239 |
 
 Skipped: none. Optional gaps:
 
 - `optional/bignum.json` (high-precision decimals): json-protocol decodes decimals as double floats, so `972783798187987123879878123.188781371` and `…369` are the same number.
 - `optional/content.json` (draft-07): `contentEncoding` / `contentMediaType` are annotations here.
-- format-assertion cases and `optional/format-*.json`: built-in checkers ship in 0.3.0 (the passes today are non-string and valid-value cases).
+- format-assertion cases and `optional/format-*.json`: the gaps in the table above.
 
 ## Emit / compile (CLOS)
 

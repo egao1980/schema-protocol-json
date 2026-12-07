@@ -3,7 +3,7 @@
 ;;; Required suite tests must all pass; optional results are only reported.
 
 (defun %required-failures (version)
-  (let ((req (run-suite version :optional nil)))
+  (let ((req (run-json-suite version :optional nil)))
     (values (reduce #'+ req :key #'fr-fail)
             (reduce #'+ req :key #'fr-pass)
             req)))

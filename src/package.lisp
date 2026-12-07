@@ -102,10 +102,14 @@
            #:*metaschema-registry*
            #:schema-resolver
            #:offline-resolver
+           #:http-resolver
+           #:make-http-resolver
            #:resolve-schema-uri
            #:*schema-resolver*
            ;; formats / regex
            #:register-format-checker
+           #:find-format-checker
+           #:install-format-checkers
            #:*format-checkers*
            #:ecma-regex->ppcre
            #:*regex-property-resolver*

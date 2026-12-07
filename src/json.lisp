@@ -74,49 +74,22 @@
    Returns VALUE itself when it is already canonical."
   (if (%canonical-p value) value (stringify-json value)))
 
-;;; JSON Pointer (RFC 6901) ---------------------------------------------------
+;;; JSON Pointer (RFC 6901) through json-patch -----------------------------------
 
 (defun escape-pointer-token (token)
-  (let ((s (if (stringp token) token (princ-to-string token))))
-    (if (or (find #\~ s) (find #\/ s))
-        (with-output-to-string (out)
-          (loop for c across s
-                do (case c
-                     (#\~ (write-string "~0" out))
-                     (#\/ (write-string "~1" out))
-                     (t (write-char c out)))))
-        s)))
-
-(defun unescape-pointer-token (string)
-  (if (find #\~ string)
-      (with-output-to-string (out)
-        (loop with i = 0
-              with n = (length string)
-              while (< i n)
-              do (let ((c (char string i)))
-                   (cond
-                     ((and (char= c #\~) (< (1+ i) n) (char= (char string (1+ i)) #\1))
-                      (write-char #\/ out) (incf i 2))
-                     ((and (char= c #\~) (< (1+ i) n) (char= (char string (1+ i)) #\0))
-                      (write-char #\~ out) (incf i 2))
-                     (t (write-char c out) (incf i))))))
-      string))
+  "One token, escaped, without the leading slash."
+  (subseq (json-patch:unparse-pointer
+           (list (if (stringp token) token (princ-to-string token))))
+          1))
 
 (defun pointer-string (tokens)
-  "Reversed-or-not token list → \"/a/0/b\". TOKENS are in document order."
-  (if (null tokens)
-      ""
-      (with-output-to-string (out)
-        (dolist (tok tokens)
-          (write-char #\/ out)
-          (write-string (escape-pointer-token tok) out)))))
+  "Tokens in document order → \"/a/0/b\"."
+  (json-patch:unparse-pointer
+   (mapcar (lambda (tok) (if (stringp tok) tok (princ-to-string tok))) tokens)))
 
 (defun parse-pointer (pointer)
   "\"/a/b\" → (\"a\" \"b\"). POINTER is already percent-decoded."
-  (if (or (null pointer) (string= pointer ""))
-      '()
-      (mapcar #'unescape-pointer-token
-              (rest (uiop:split-string pointer :separator "/")))))
+  (json-patch:parse-pointer (or pointer "")))
 
 (defun pointer-step (node token)
   "One RFC 6901 step. Second value NIL when TOKEN does not address NODE."
