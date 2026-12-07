@@ -1,5 +1,5 @@
 (defsystem "schema-protocol-json"
-  :version "0.2.0"
+  :version "0.3.0"
   :description "JSON Schema parse/generate/validate for schema-protocol"
   :author "egao1980"
   :license "MIT"
@@ -7,6 +7,7 @@
                (:version "quri" "0.7.3") (:version "json-protocol" "0.3.0")
                (:version "json-backend-jzon" "0.3.1")
                (:version "unicode-protocol" "0.1.2")
+               (:version "json-patch" "0.1.0")
                (:feature :sbcl "unicode-backend-sbcl")
                (:feature (:not :sbcl) "unicode-backend-cl-unicode"))
   :serial t
@@ -33,14 +34,33 @@
                              (:static-file "2020-12/schema.json"))))
   :in-order-to ((test-op (test-op "schema-protocol-json/tests"))))
 
+(defsystem "schema-protocol-json/formats"
+  :description "Built-in JSON Schema format checkers on stack libraries"
+  :depends-on ("schema-protocol-json"
+               (:version "datetime-protocol" "0.5.1")
+               (:version "ip-protocol" "0.1.1")
+               (:version "cl-stack-idna" "0.1.0")
+               (:version "unicode-backend-cl-unicode" "0.1.1")
+               (:version "mail-protocol" "0.4.0"))
+  :pathname "src"
+  :components ((:file "formats-stack")))
+
+(defsystem "schema-protocol-json/http"
+  :description "Remote $ref over HTTP(S) through http-protocol (opt-in resolver)"
+  :depends-on ("schema-protocol-json" (:version "http-protocol" "0.5.2"))
+  :pathname "src"
+  :components ((:file "http-resolver")))
+
 (defsystem "schema-protocol-json/tests"
-  :depends-on ("schema-protocol-json" "rove")
+  :depends-on ("schema-protocol-json" "schema-protocol-json/formats"
+               "schema-protocol-json/http" "rove")
   :pathname "tests"
   :serial t
   :components ((:file "package")
                (:file "json-schema-test")
                (:file "validate-test")
                (:file "validator-test")
+               (:file "formats-test")
                (:file "suite")
                (:file "suite-test"))
   :perform (test-op (o c)
