@@ -6,6 +6,7 @@
   (package *generated-package*)
   (root-name nil)
   (root-node nil)
+  (validator nil)
   (defs (make-hash-table :test #'equal))
   (filled (make-hash-table :test #'eq)))
 
@@ -35,17 +36,25 @@
     (add (%js-get table "$defs"))
     (add (%js-get table "definitions"))))
 
+(defun %local-def-key (ref)
+  "\"#/$defs/a%25b\" or \"#/definitions/…\" → decoded definition key, else NIL."
+  (multiple-value-bind (base fragment) (uri-split ref)
+    (when (and (string= base "") fragment)
+      (let ((tokens (handler-case (parse-pointer (fragment-decode fragment))
+                      (json-patch:json-pointer-error () nil))))
+        (and (= (length tokens) 2)
+             (member (first tokens) '("$defs" "definitions") :test #'string=)
+             (second tokens))))))
+
 (defun resolve-ref (ref ctx)
   (cond
     ((or (string= ref "#") (string= ref "#/"))
      (compile-ctx-root-name ctx))
-    ((and (> (length ref) 8) (string= ref "#/$defs/" :end1 8))
-     (%name-symbol (subseq ref 8) ctx))
-    ((and (> (length ref) 15) (string= ref "#/definitions/" :end1 14))
-     (%name-symbol (subseq ref 14) ctx))
+    ((%local-def-key ref)
+     (%name-symbol (%local-def-key ref) ctx))
     (t (error 'json-schema-ref-error
               :ref ref
-              :message "only local #/$defs/… and #/definitions/… in wave-1"))))
+              :message "compile maps local #/$defs/… and #/definitions/… refs only"))))
 
 (defun normalize-type-list (typ)
   (cond
@@ -94,6 +103,8 @@
            (resolve-ref ref ctx)
            (let ((const (%js-get node "const"))
                  (enum (%js-get node "enum"))
+                 ;; oneOf maps to (or …); exactly-one is enforced by the
+                 ;; delegated validator (see NEEDS-VALIDATOR-P)
                  (any-of (or (%js-get node "anyOf") (%js-get node "oneOf")))
                  (disc (%js-get node "discriminator"))
                  (types (normalize-type-list (%js-get node "type"))))
@@ -166,6 +177,9 @@
       (opt "minimum" :minimum)
       (opt "maximum" :maximum)
       (opt "description" :description)
+      (let ((pat (%js-get node "pattern")))
+        (when (stringp pat)
+          (setf slot (append slot (list :pattern (pattern-predicate pat))))))
       (let ((fmt (%js-get node "format")))
         (when (stringp fmt)
           (setf slot (append slot (list :format (intern (string-upcase fmt) :keyword))))))
@@ -251,11 +265,18 @@
         (find-class sym)))))
 
 (defun %fill-class (ctx name node &key supers)
+  (let ((class (%fill-class-1 ctx name node :supers supers)))
+    (when (and class (needs-validator-p node) (compile-ctx-validator ctx))
+      (setf (gethash class *class-validators*)
+            (validator-for-node (compile-ctx-validator ctx) node)))
+    class))
+
+(defun %fill-class-1 (ctx name node &key supers)
   (when (tagged-node-p node)
-    (return-from %fill-class (fill-tagged ctx name node)))
+    (return-from %fill-class-1 (fill-tagged ctx name node)))
   (let ((sym (%name-symbol name ctx)))
     (when (gethash sym (compile-ctx-filled ctx))
-      (return-from %fill-class (find-class sym)))
+      (return-from %fill-class-1 (find-class sym)))
     (setf (gethash sym (compile-ctx-filled ctx)) t)
     (let* ((props (%js-get node "properties"))
            (req (required-set node))
@@ -273,8 +294,10 @@
       (find-class sym))))
 
 (defun compile-schema (source &key name (package *generated-package*) draft format)
-  "JSON Schema document → schema-class. NAME defaults to title or a generated symbol."
-  (declare (ignore draft))
+  "JSON Schema document → schema-class. NAME defaults to title or a generated symbol.
+   Keywords a schema-class cannot express (oneOf exactly-one, not, allOf,
+   if/then/else, patternProperties, uniqueItems, multipleOf, …) are checked by
+   the JSON Schema validator after parse (VALIDATE-OBJECT :after)."
   (let* ((table (table-from-source source :format format))
          (title (%js-get table "title"))
          (name (or name
@@ -283,7 +306,9 @@
                    (gentemp "SCHEMA" package)))
          (ctx (make-compile-ctx :package package
                                 :root-name (%name-symbol name (make-compile-ctx :package package))
-                                :root-node table)))
+                                :root-node table
+                                :validator (and (needs-validator-p table :deep t)
+                                                (compile-validator table :draft draft)))))
     (register-defs ctx table)
     (%ensure-shell ctx (compile-ctx-root-name ctx))
     (maphash (lambda (k v)
@@ -297,3 +322,61 @@
                    (%fill-class ctx k v))))
              (compile-ctx-defs ctx))
     (find-class (compile-ctx-root-name ctx))))
+
+;;; Delegation to the validator ----------------------------------------------------
+
+(defparameter +clos-mapped-keywords+
+  '("type" "properties" "required" "title" "description" "$ref" "$defs" "definitions"
+    "$schema" "$id" "$comment" "default" "discriminator" "enum" "const" "anyOf"
+    "minLength" "maxLength" "minItems" "maxItems" "minimum" "maximum" "pattern"
+    "items" "format" "readOnly" "writeOnly" "examples" "deprecated")
+  "Keywords COMPILE-SCHEMA turns into schema-class slots and types.")
+
+(defun needs-validator-p (node &key deep)
+  "True when NODE (or, with DEEP, any schema under it) uses a keyword
+   the CLOS mapping cannot express."
+  (labels ((walk (n top)
+             (when (hash-table-p n)
+               (loop for k being the hash-keys of n using (hash-value v)
+                     thereis
+                     (cond
+                       ((string= k "oneOf") (not (hash-table-p (gethash "discriminator" n))))
+                       ((string= k "additionalProperties") (hash-table-p v))
+                       ((string= k "items") (or (and (vectorp v) (not (stringp v)))
+                                                (walk v nil)))
+                       ((member k '("properties" "$defs" "definitions") :test #'string=)
+                        (and (or deep (string= k "properties"))
+                             (hash-table-p v)
+                             (loop for sub being the hash-values of v
+                                   thereis (walk sub nil))))
+                       ((string= k "anyOf")
+                        (and (vectorp v) (some (lambda (x) (walk x nil)) v)))
+                       ((member k +clos-mapped-keywords+ :test #'string=) nil)
+                       ((and (plusp (length k)) (char= (char k 0) #\$)) nil)
+                       ((or (uiop:string-prefix-p "x-" k) (string= k "nullable")) nil)
+                       (t t))))))
+    (walk node t)))
+
+(defun validator-for-node (validator node)
+  "A validator for NODE inside VALIDATOR's document (shares its compile session)."
+  (let* ((session (validator-session validator))
+         (info (registry-info (session-registry session) node)))
+    (if (null info)
+        validator
+        (%make-validator :root (compile-node session node info)
+                         :document node
+                         :draft (validator-draft validator)
+                         :session session
+                         :max-depth (validator-max-depth validator)))))
+
+(defmethod schema-protocol:validate-object :after ((object schema-object))
+  (let ((validator (gethash (class-of object) *class-validators*)))
+    (when validator
+      (validate-instance validator (wire-json (schema-protocol:dump object))))))
+
+(defun pattern-predicate (pattern)
+  "ECMA-262 PATTERN → predicate for a schema-protocol :pattern slot option."
+  (let* ((scanner (compile-ecma-regex pattern))
+         (fn (lambda (value) (and (stringp value) (regex-match-p scanner value)))))
+    (setf (gethash fn *pattern-sources*) pattern)
+    fn))

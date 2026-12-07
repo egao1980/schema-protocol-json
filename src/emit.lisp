@@ -1,5 +1,13 @@
 (in-package #:schema-protocol-json)
 
+(defvar *defs-key* "$defs"
+  "Where emit puts shared definitions: \"definitions\" up to draft-07, \"$defs\" after.")
+
+(defun def-ref (key)
+  "\"#/$defs/KEY\" as a URI reference: pointer-escaped, then percent-encoded."
+  (format nil "#/~A/~A" *defs-key* (quri:url-encode (escape-pointer-token key))))
+
+
 (defun %js (&rest plist)
   (let ((ht (make-hash-table :test #'equal)))
     (loop for (k v) on plist by #'cddr
@@ -24,6 +32,9 @@
        (let ((ht (%js "type" "string")))
          (%set ht "minLength" (and lengths slot (slot-min-length slot)))
          (%set ht "maxLength" (and lengths slot (slot-max-length slot)))
+         (let ((source (and slot (slot-pattern slot)
+                            (gethash (slot-pattern slot) *pattern-sources*))))
+           (%set ht "pattern" source))
          (when (and slot (slot-format slot))
            (setf (gethash "format" ht)
                  (string-downcase (symbol-name (slot-format slot)))))
@@ -39,9 +50,9 @@
       (:keyword (%js "type" "string"))
       (:symbol (%js "type" "string"))
       (:hash-table (%js "type" "object"))
-      (:member (%js "enum" (coerce (type-args spec) 'vector)))
-      (:enum (%js "enum" (coerce (enum-members spec) 'vector)))
-      (:eql (%js "const" (second spec)))
+      (:member (%js "enum" (map 'vector #'wire-json (type-args spec))))
+      (:enum (%js "enum" (map 'vector #'wire-json (enum-members spec))))
+      (:eql (%js "const" (wire-json (second spec))))
       (:satisfies (%js "type" "object"))
       (:lisp (make-hash-table :test #'equal))
       (:or
@@ -61,7 +72,7 @@
          ht))
       (:nested
        (let* ((name spec)
-              (ref (format nil "#/$defs/~A" (string-downcase (symbol-name name)))))
+              (ref (def-ref (string-downcase (symbol-name name)))))
          (ensure-def name defs)
          (%js "$ref" ref))))))
 
@@ -74,7 +85,7 @@
     (dolist (v (reverse (schema-variants class)))
       (let* ((vname (class-name v))
              (key (string-downcase (symbol-name vname)))
-             (ref (format nil "#/$defs/~A" key)))
+             (ref (def-ref key)))
         (ensure-def vname defs)
         (push (%js "$ref" ref) one-of)
         (dolist (tv (variant-tag-values v tag))
@@ -99,6 +110,9 @@
         (let ((key (slot-wire-key slot class)))
           (setf (gethash key props)
                 (type-json-schema (slot-definition-type slot) slot defs))
+          (multiple-value-bind (default present) (slot-json-default slot)
+            (when (and present (hash-table-p (gethash key props)))
+              (setf (gethash "default" (gethash key props)) default)))
           (when (slot-is-required-p slot)
             (push key required)))))
     (dolist (cname (schema-class-computes class))
@@ -124,12 +138,15 @@
     key))
 
 (defun emit-class (schema &key (draft :draft-07))
-  (let* ((class (schema-of schema))
+  (let* ((*defs-key* (if (member (canonical-draft draft) '(:draft-04 :draft-06 :draft-07))
+                         "definitions"
+                         "$defs"))
+         (class (schema-of schema))
          (defs (make-hash-table :test #'equal))
          (root (object-json-schema class defs)))
     (setf (gethash "$schema" root) (draft-uri draft))
     (when (plusp (hash-table-count defs))
-      (setf (gethash "$defs" root) defs))
+      (setf (gethash *defs-key* root) defs))
     root))
 
 (defun emit (schema &key (draft :draft-07))
@@ -144,3 +161,20 @@
     ((hash-table-p schema)
      (stringify-json schema))
     (t (emit-class schema :draft draft))))
+
+(defun slot-json-default (slot)
+  "Constant JSON-able initform of SLOT → (values json-value T), else NIL NIL (#13)."
+  (let ((initform (closer-mop:slot-definition-initform slot)))
+    (if (and (closer-mop:slot-definition-initfunction slot)
+             (constantp initform))
+        (let ((value (eval initform)))
+          (cond
+            ((or (stringp value) (realp value) (eq value t) (eq value :null))
+             (values value t))
+            ((null value)
+             (if (eq (type-kind (slot-definition-type slot)) :boolean)
+                 (values nil t)
+                 (values nil nil)))
+            ((keywordp value) (values (string-downcase (symbol-name value)) t))
+            (t (values nil nil))))
+        (values nil nil))))

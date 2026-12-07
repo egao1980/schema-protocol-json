@@ -46,6 +46,7 @@
                 #:slot-minimum
                 #:slot-maximum
                 #:slot-format
+                #:slot-pattern
                 #:slot-description
                 #:style-key
                 #:json-schema
@@ -113,6 +114,10 @@
            #:*format-checkers*
            #:ecma-regex->ppcre
            #:*regex-property-resolver*
-           #:json-equal))
+           #:json-equal
+           #:normalize-json
+           #:wire-json
+           #:pattern-predicate
+           #:needs-validator-p))
 
 (in-package #:schema-protocol-json)
