@@ -1,0 +1,76 @@
+{
+  "$defs": {
+    "%node-address": {
+      "additionalProperties": false,
+      "properties": {
+        "street": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "zip": {
+          "maxLength": 5,
+          "minLength": 5,
+          "type": "string"
+        }
+      },
+      "required": [
+        "street",
+        "zip"
+      ],
+      "title": "%node-address",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "address": {
+      "$ref": "#/$defs/%25node-address"
+    },
+    "age": {
+      "default": 0,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "color": {
+      "enum": [
+        "red",
+        "blue"
+      ]
+    },
+    "email": {
+      "format": "email",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 80,
+      "minLength": 1,
+      "type": "string"
+    },
+    "note": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "tags": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "name",
+    "address",
+    "tags",
+    "color"
+  ],
+  "title": "%node-user",
+  "type": "object"
+}

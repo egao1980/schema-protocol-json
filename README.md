@@ -4,7 +4,7 @@ JSON Schema for [`schema-protocol`](https://github.com/egao1980/schema-protocol)
 
 | System | Role | OCI |
 |--------|------|-----|
-| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.4.0** |
+| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.5.0** |
 | `schema-protocol-json/formats` | Built-in `format` checkers on stack libraries | same package |
 | `schema-protocol-json/http` | Opt-in `http-resolver` for remote `$ref` (http-protocol) | same package |
 
@@ -103,6 +103,49 @@ Skipped: none. Optional gaps:
 - `optional/bignum.json` (high-precision decimals): json-protocol decodes decimals as double floats, so `972783798187987123879878123.188781371` and `…369` are the same number.
 - `optional/content.json` (draft-07): `contentEncoding` / `contentMediaType` are annotations here.
 - format-assertion cases and `optional/format-*.json`: the gaps in the table above.
+
+## Node cross-check
+
+`tests/node/` runs the same suite through [@hyperjump/json-schema](https://github.com/hyperjump-io/json-schema) 1.18.1 and [ajv](https://ajv.js.org/) 8.20.0 (pinned in `package-lock.json`, installed locally with `npm ci`; nothing global). CI runs it on ubuntu (`node-check` job, Node 26).
+
+```sh
+cd tests/node && npm ci && node check.mjs     # --update rewrites gold-hyperjump.json
+```
+
+- Our results come from `tests/node/fixtures/results/*.json`, written by `(schema-protocol-json/tests::write-node-fixtures)`. A Rove test fails when they are stale.
+- Every difference from hyperjump is listed with a note in `tests/node/gold-hyperjump.json`. A new or vanished difference fails the check.
+- Schemas emitted by `emit` (`fixtures/emitted/`, five drafts) must pass hyperjump's and ajv's meta-schema checks and compile in ajv.
+- `fixtures/openapi/*.json` must be valid OpenAPI 3.1 (hyperjump `openapi-3-1`, schema-base).
+
+Required + `optional/` tests (format-assertion cases left out), counted against the suite's expected result:
+
+| Draft | Tests | schema-protocol-json | @hyperjump/json-schema | ajv | ours = hyperjump |
+|---|---|---|---|---|---|
+| 2020-12 | 1495 | 1486 | 1459 | 1413 | 1468 |
+| 2019-09 | 1453 | 1444 | 1417 | 1405 | 1426 |
+| draft-07 | 1098 | 1085 | 1068 | 1065 | 1081 |
+| draft-06 | 990 | 981 | 964 | 965 | 973 |
+| draft-04 | 779 | 772 | 756 | 758 | 763 |
+
+In all 104 differences our result is the suite's expected one. They come from:
+
+- `file:` `$id`s, which hyperjump refuses to register by design.
+- draft-04 … 07 `$ref` next to `$id`: hyperjump applies the sibling `$id`.
+- `optional/bignum.json`: hyperjump compares JS doubles. Our remaining `bignum` misses are high-precision decimals (json-protocol decodes doubles), and hyperjump misses them too.
+- `optional/non-schemas.json`: hyperjump indexes `$id` / `$anchor` inside `enum` and unknown keywords.
+- `optional/dependencies-compatibility.json` (2019-09, 2020-12) and `optional/zero-terminated-floats.json` (draft-04).
+
+### Benchmark
+
+Compile once, validate 200 000 times, alternating a valid and an invalid instance of the emitted `node-user` schema (2020-12). Apple M-series laptop; numbers only, not a gate.
+
+| Validator | Per validation |
+|---|---|
+| ajv 8.20.0 (generated JS code) | 0.06 µs |
+| schema-protocol-json 0.5.0, SBCL 2.6.11 (closure graph) | 0.46 µs |
+| @hyperjump/json-schema 1.18.1 (interpreter) | 1.06 µs |
+
+`node bench.mjs` in `tests/node`; Lisp side: `(schema-protocol-json/tests::bench-validate)`.
 
 ## Emit / compile (CLOS)
 

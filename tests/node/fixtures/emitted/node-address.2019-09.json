@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2019-09/schema",
+  "additionalProperties": false,
+  "properties": {
+    "street": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "zip": {
+      "maxLength": 5,
+      "minLength": 5,
+      "type": "string"
+    }
+  },
+  "required": [
+    "street",
+    "zip"
+  ],
+  "title": "%node-address",
+  "type": "object"
+}

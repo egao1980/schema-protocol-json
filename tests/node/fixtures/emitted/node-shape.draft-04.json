@@ -1,0 +1,56 @@
+{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "definitions": {
+    "%node-circle": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "circle",
+          "default": "circle"
+        },
+        "r": {
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "r"
+      ],
+      "title": "%node-circle",
+      "type": "object"
+    },
+    "%node-square": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "square",
+          "default": "square"
+        },
+        "side": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "side"
+      ],
+      "title": "%node-square",
+      "type": "object"
+    }
+  },
+  "discriminator": {
+    "mapping": {
+      "circle": "#/definitions/%25node-circle",
+      "square": "#/definitions/%25node-square"
+    },
+    "propertyName": "kind"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/definitions/%25node-square"
+    },
+    {
+      "$ref": "#/definitions/%25node-circle"
+    }
+  ],
+  "title": "%node-shape"
+}

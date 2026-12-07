@@ -1,0 +1,16 @@
+{
+  "name": "schema-protocol-json-node-check",
+  "private": true,
+  "type": "module",
+  "description": "Reference validators for schema-protocol-json: ajv and @hyperjump/json-schema",
+  "scripts": {
+    "check": "node check.mjs",
+    "bench": "node bench.mjs"
+  },
+  "dependencies": {
+    "@hyperjump/json-schema": "1.18.1",
+    "ajv": "8.20.0",
+    "ajv-draft-04": "1.0.0",
+    "ajv-formats": "3.0.1"
+  }
+}
