@@ -1,5 +1,12 @@
 (in-package #:schema-protocol-json)
 
+(defvar *class-validators* (make-hash-table :test #'eq)
+  "schema-class → validator for keywords the class cannot express.")
+
+(defvar *pattern-sources* (make-hash-table :test #'eq)
+  "Pattern predicate → its ECMA-262 source, so emit can write it back.")
+
+
 (defun detect-draft (table)
   "$schema of TABLE → dialect name, or NIL (absent / not a standard URI)."
   (let* ((uri (and (hash-table-p table) (gethash "$schema" table)))
@@ -11,6 +18,22 @@
     (string key)
     (symbol (string-downcase (symbol-name key)))
     (character (string key))))
+
+(defun wire-json (value)
+  "Lisp value as it goes on the wire: keywords (other than :NULL) become
+   lower-case strings, recursively; everything else as STRINGIFY-JSON."
+  (cond
+    ((eq value :null) value)
+    ((keywordp value) (string-downcase (symbol-name value)))
+    ((hash-table-p value)
+     (let ((out (make-hash-table :test #'equal)))
+       (maphash (lambda (k v) (setf (gethash (stringify-key k) out) (wire-json v))) value)
+       out))
+    ((and (vectorp value) (not (stringp value))) (map 'vector #'wire-json value))
+    ((and (consp value) (not (keywordp (first value))) (not (consp (first value))))
+     (map 'vector #'wire-json value))
+    (t (let ((s (stringify-json value)))
+         (if (eq s value) value (wire-json s))))))
 
 (defun stringify-json (value)
   (cond

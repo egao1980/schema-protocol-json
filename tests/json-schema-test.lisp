@@ -25,9 +25,9 @@
     (let ((props (gethash "properties" js)))
       (ok (equal "string" (gethash "type" (gethash "name" props))))
       (ok (= 1 (gethash "minLength" (gethash "name" props))))
-      (ok (equal "#/$defs/%js-addr" (gethash "$ref" (gethash "address" props))))
+      (ok (equal "#/definitions/%25js-addr" (gethash "$ref" (gethash "address" props))))
       (ok (eq t (gethash "readOnly" (gethash "label" props)))))
-    (ok (hash-table-p (gethash "%js-addr" (gethash "$defs" js))))
+    (ok (hash-table-p (gethash "%js-addr" (gethash "definitions" js))))
     (ok (hash-table-p (json-schema '%js-user)))))
 
 (deftest emit-union-enum
@@ -36,7 +36,7 @@
     (note (or :null string) :optional t))
   (let* ((js (emit '%js-opt))
          (props (gethash "properties" js)))
-    (ok (equalp #(:red :blue) (gethash "enum" (gethash "color" props))))
+    (ok (equalp #("red" "blue") (gethash "enum" (gethash "color" props))))
     (ok (vectorp (gethash "anyOf" (gethash "note" props))))))
 
 (deftest compile-and-parse
@@ -98,7 +98,7 @@
          (one-of (gethash "oneOf" js)))
     (ok (vectorp one-of))
     (ok (equal "kind" (gethash "propertyName" disc)))
-    (ok (equal "#/$defs/%js-circ" (gethash "circ" (gethash "mapping" disc))))))
+    (ok (equal "#/definitions/%25js-circ" (gethash "circ" (gethash "mapping" disc))))))
 
 (deftest compile-discriminator
   (let* ((circ (%ht "type" "object"

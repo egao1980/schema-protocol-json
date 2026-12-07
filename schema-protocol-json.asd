@@ -1,5 +1,5 @@
 (defsystem "schema-protocol-json"
-  :version "0.3.0"
+  :version "0.4.0"
   :description "JSON Schema parse/generate/validate for schema-protocol"
   :author "egao1980"
   :license "MIT"
@@ -61,6 +61,7 @@
                (:file "validate-test")
                (:file "validator-test")
                (:file "formats-test")
+               (:file "clos-test")
                (:file "suite")
                (:file "suite-test"))
   :perform (test-op (o c)
