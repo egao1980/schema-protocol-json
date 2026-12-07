@@ -1,18 +1,10 @@
 (in-package #:schema-protocol-json)
 
-(defun draft-uri (draft)
-  (ecase draft
-    ((:draft-07 :draft7)
-     "http://json-schema.org/draft-07/schema#")
-    ((:draft-2020-12 :2020-12)
-     "https://json-schema.org/draft/2020-12/schema")))
-
 (defun detect-draft (table)
-  (let ((uri (and (hash-table-p table) (gethash "$schema" table))))
-    (cond
-      ((null uri) :draft-07)
-      ((search "2020-12" uri) :draft-2020-12)
-      (t :draft-07))))
+  "$schema of TABLE → dialect name, or NIL (absent / not a standard URI)."
+  (let* ((uri (and (hash-table-p table) (gethash "$schema" table)))
+         (dialect (dialect-for-uri uri)))
+    (and dialect (dialect-name dialect))))
 
 (defun stringify-key (key)
   (etypecase key
@@ -66,7 +58,7 @@
 
 (defclass json-schema-document ()
   ((table :initarg :table :reader json-schema-table)
-   (draft :initarg :draft :reader json-schema-draft :initform :draft-07))
+   (draft :initarg :draft :reader json-schema-draft :initform nil))
   (:documentation "Parsed JSON Schema document (hash-table, string keys)."))
 
 (defun json-schema-document-p (object)
@@ -77,4 +69,4 @@
   (let ((table (table-from-source source :format format)))
     (make-instance 'json-schema-document
                    :table table
-                   :draft (or draft (detect-draft table)))))
+                   :draft (if draft (canonical-draft draft) (detect-draft table)))))
