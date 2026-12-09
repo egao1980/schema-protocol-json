@@ -1,7 +1,7 @@
 (defsystem "schema-protocol-json"
   :version "0.5.0"
   :description "JSON Schema parse/generate/validate for schema-protocol"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "schema-protocol" "0.2.3") "closer-mop" "cl-ppcre"
                (:version "quri" "0.7.3") (:version "json-protocol" "0.3.0")
