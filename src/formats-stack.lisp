@@ -2,14 +2,14 @@
 
 ;;; Built-in "format" checkers (system schema-protocol-json/formats).
 ;;; Each format goes through the stack library that owns the syntax:
-;;;   date-time date time      datetime-protocol
+;;;   date-time date time duration   datetime-protocol
 ;;;   ipv4 ipv6                ip-protocol
 ;;;   hostname idn-hostname    cl-stack-idna (UTS #46 / IDNA2008)
 ;;;   email idn-email          mail-protocol (RFC 5322 addr-spec)
 ;;;   uri uri-reference iri*   quri
 ;;;   json-pointer, relative-json-pointer   json-patch
 ;;;   regex                    this package's ECMA-262 translation
-;;; No checker yet (annotation only): duration, uri-template.
+;;; No checker yet (annotation only): uri-template.
 ;;; Gaps in the owning libraries are tracked as issues there (see README).
 
 (defmacro %parses-p (form &rest conditions)
@@ -23,18 +23,23 @@
 ;;; date / time ---------------------------------------------------------------
 
 (defun %check-date-time (string)
-  (and (not (find #\[ string))
-       (%parses-p (datetime-protocol:parse-rfc3339 string))))
+  ;; strict RFC 3339 (T separator, colon offset) plus RFC 9557 suffixes;
+  ;; an unknown but well-formed zone name is still valid syntax
+  (%parses-p (handler-bind ((datetime-protocol:zone-suffix-not-found
+                              #'datetime-protocol:use-offset-zone))
+               (datetime-protocol:parse-rfc3339 string :strict t))))
 
 (defun %check-date (string)
   (%parses-p (datetime-protocol:parse-iso-date string)))
 
 (defun %check-time (string)
-  ;; RFC 3339 full-time = partial-time time-offset: parse it as the time
-  ;; part of a date-time on a fixed date.
-  (and (not (find #\[ string))
-       (%parses-p (datetime-protocol:parse-rfc3339
-                   (concatenate 'string "1970-01-01T" string)))))
+  ;; RFC 3339 full-time. Leap seconds stay valid: the suite refuses them
+  ;; only for the draft after 2020-12 (compatibility 9999).
+  (%parses-p (datetime-protocol:parse-rfc3339-time string)))
+
+(defun %check-duration (string)
+  ;; RFC 3339 Appendix A duration
+  (%parses-p (datetime-protocol:parse-iso-duration string :strict t)))
 
 ;;; network ---------------------------------------------------------------------
 
@@ -116,6 +121,7 @@
   (loop for (name fn) in '(("date-time" %check-date-time)
                            ("date" %check-date)
                            ("time" %check-time)
+                           ("duration" %check-duration)
                            ("ipv4" %check-ipv4)
                            ("ipv6" %check-ipv6)
                            ("hostname" %check-hostname)

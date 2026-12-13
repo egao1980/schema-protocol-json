@@ -4,7 +4,7 @@ JSON Schema for [`schema-protocol`](https://github.com/egao1980/schema-protocol)
 
 | System | Role | OCI |
 |--------|------|-----|
-| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.5.1** |
+| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.5.2** |
 | `schema-protocol-json/formats` | Built-in `format` checkers on stack libraries | same package |
 | `schema-protocol-json/http` | Opt-in `http-resolver` for remote `$ref` (http-protocol) | same package |
 
@@ -75,8 +75,8 @@ Patterns are ECMA-262 (`u` flag). They run on cl-ppcre after a translation step:
 
 | format | Library | Known gaps (issues) |
 |--------|---------|---------------------|
-| `date-time` `date` `time` | datetime-protocol | impossible dates, leap seconds, offset ranges, non-ASCII digits ([datetime-protocol#19](https://github.com/egao1980/datetime-protocol/issues/19)) |
-| `duration` | — | no ISO 8601 duration parser yet: annotation only (datetime-protocol#19) |
+| `date-time` `date` `time` | datetime-protocol | strict RFC 3339; `date-time` also takes RFC 9557 suffixes (`[Europe/London]`, `[u-ca=chinese]`), an unknown zone name is still valid syntax (0.5.2) |
+| `duration` | datetime-protocol | RFC 3339 Appendix A grammar (0.5.2) |
 | `ipv4` `ipv6` | ip-protocol | non-ASCII digits, IPv4-tail IPv6 ([ip-protocol#5](https://github.com/egao1980/ip-protocol/issues/5)) |
 | `hostname` `idn-hostname` | cl-stack-idna | bidi / joiner rules, A-label and length checks ([cl-stack-idna#6](https://github.com/egao1980/cl-stack-idna/issues/6)) |
 | `email` `idn-email` | mail-protocol | domain literals, label hyphens ([mail-protocol#25](https://github.com/egao1980/mail-protocol/issues/25)) |
@@ -92,11 +92,11 @@ Patterns are ECMA-262 (`u` flag). They run on cl-ppcre after a translation step:
 
 | Draft | Required | `optional/` | format-assertion cases, with `/formats` |
 |-------|----------|-------------|-----------------------------------|
-| 2020-12 | **1319 / 1319** | 186 / 206 | 558 / 763 |
-| 2019-09 | **1292 / 1292** | 167 / 187 | 554 / 751 |
-| draft-07 | **972 / 972** | 128 / 152 | 511 / 683 |
-| draft-06 | **878 / 878** | 103 / 112 | 263 / 340 |
-| draft-04 | **672 / 672** | 100 / 107 | 194 / 239 |
+| 2020-12 | **1319 / 1319** | 192 / 206 | 656 / 763 |
+| 2019-09 | **1292 / 1292** | 173 / 187 | 652 / 751 |
+| draft-07 | **972 / 972** | 134 / 152 | 584 / 683 |
+| draft-06 | **878 / 878** | 103 / 112 | 291 / 340 |
+| draft-04 | **672 / 672** | 100 / 107 | 221 / 239 |
 
 Skipped: none. Optional gaps:
 

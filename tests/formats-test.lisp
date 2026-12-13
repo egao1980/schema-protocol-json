@@ -36,6 +36,25 @@
   (ok (%fmt-valid-p "ipv4" 12))
   (ok (%fmt-valid-p "no-such-format" "x")))
 
+(deftest format-date-time-strict
+  ;; #21: datetime-protocol 0.7.0 strict RFC 3339, full-time, duration
+  (ng (%fmt-valid-p "date-time" "1985-04-12T23:20:50+0130") "no basic offset")
+  (ng (%fmt-valid-p "date-time" "1985-04-12 23:20:50Z") "no space separator")
+  (ok (%fmt-valid-p "date-time" "1998-12-31T23:59:60Z") "leap second")
+  (ok (%fmt-valid-p "date-time" "2022-07-08T00:14:07Z[Europe/London]") "RFC 9557 zone")
+  (ok (%fmt-valid-p "date-time" "2022-07-08T00:14:07Z[u-ca=chinese]") "RFC 9557 tag")
+  (ok (%fmt-valid-p "date-time" "2022-07-08T00:14:07Z[Mars/Olympus]")
+      "unknown but well-formed zone name")
+  (ng (%fmt-valid-p "date-time" "2022-07-08T00:14:07Z[]") "empty suffix")
+  (ok (%fmt-valid-p "time" "23:59:60Z") "leap second time")
+  (ng (%fmt-valid-p "time" "08:30:06+0130") "time needs a colon offset")
+  (ng (%fmt-valid-p "time" "08:30:06Z[Europe/London]") "no suffix on a time")
+  (ok (%fmt-valid-p "duration" "P1Y2M3DT4H5M6S"))
+  (ok (%fmt-valid-p "duration" "P2W"))
+  (ng (%fmt-valid-p "duration" "P1Y2D") "units in a run")
+  (ng (%fmt-valid-p "duration" "PT0.5S") "no fraction")
+  (ng (%fmt-valid-p "duration" "P")))
+
 (deftest format-assertion-vocabulary
   ;; 2020-12 meta-schema with the format-assertion vocabulary asserts by itself
   (let ((registry (make-schema-registry)))
