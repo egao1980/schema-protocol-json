@@ -4,7 +4,7 @@ JSON Schema for [`schema-protocol`](https://github.com/egao1980/schema-protocol)
 
 | System | Role | OCI |
 |--------|------|-----|
-| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.5.2** |
+| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.5.3** |
 | `schema-protocol-json/formats` | Built-in `format` checkers on stack libraries | same package |
 | `schema-protocol-json/http` | Opt-in `http-resolver` for remote `$ref` (http-protocol) | same package |
 
@@ -78,7 +78,7 @@ Patterns are ECMA-262 (`u` flag). They run on cl-ppcre after a translation step:
 | `date-time` `date` `time` | datetime-protocol | strict RFC 3339; `date-time` also takes RFC 9557 suffixes (`[Europe/London]`, `[u-ca=chinese]`), an unknown zone name is still valid syntax (0.5.2) |
 | `duration` | datetime-protocol | RFC 3339 Appendix A grammar (0.5.2) |
 | `ipv4` `ipv6` | ip-protocol | non-ASCII digits, IPv4-tail IPv6 ([ip-protocol#5](https://github.com/egao1980/ip-protocol/issues/5)) |
-| `hostname` `idn-hostname` | cl-stack-idna | bidi / joiner rules, A-label and length checks ([cl-stack-idna#6](https://github.com/egao1980/cl-stack-idna/issues/6)) |
+| `hostname` `idn-hostname` | cl-stack-idna | UTS #46 with CONTEXTO; `hostname` allows RFC 1123 `ab--cd`; trailing full stops rejected (0.5.3). Left: IDNA2008-only rejections ([cl-stack-idna#7](https://github.com/egao1980/cl-stack-idna/issues/7)) |
 | `email` `idn-email` | mail-protocol | domain literals, label hyphens ([mail-protocol#25](https://github.com/egao1980/mail-protocol/issues/25)) |
 | `uri` `uri-reference` `iri` `iri-reference` | quri | lenient parse ([cl-stack#672](https://github.com/egao1980/cl-stack/issues/672)) |
 | `uri-template` | — | no RFC 6570 parser in the stack (cl-stack#672) |
@@ -92,11 +92,11 @@ Patterns are ECMA-262 (`u` flag). They run on cl-ppcre after a translation step:
 
 | Draft | Required | `optional/` | format-assertion cases, with `/formats` |
 |-------|----------|-------------|-----------------------------------|
-| 2020-12 | **1319 / 1319** | 192 / 206 | 656 / 763 |
-| 2019-09 | **1292 / 1292** | 173 / 187 | 652 / 751 |
-| draft-07 | **972 / 972** | 134 / 152 | 584 / 683 |
-| draft-06 | **878 / 878** | 103 / 112 | 291 / 340 |
-| draft-04 | **672 / 672** | 100 / 107 | 221 / 239 |
+| 2020-12 | **1319 / 1319** | 192 / 206 | 680 / 763 |
+| 2019-09 | **1292 / 1292** | 173 / 187 | 676 / 751 |
+| draft-07 | **972 / 972** | 134 / 152 | 608 / 683 |
+| draft-06 | **878 / 878** | 103 / 112 | 293 / 340 |
+| draft-04 | **672 / 672** | 100 / 107 | 223 / 239 |
 
 Skipped: none. Optional gaps:
 

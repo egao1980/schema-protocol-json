@@ -1,5 +1,5 @@
 (defsystem "schema-protocol-json"
-  :version "0.5.2"
+  :version "0.5.3"
   :description "JSON Schema parse/generate/validate for schema-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -39,7 +39,7 @@
   :depends-on ("schema-protocol-json"
                (:version "datetime-protocol" "0.7.0")
                (:version "ip-protocol" "0.1.1")
-               (:version "cl-stack-idna" "0.1.0")
+               (:version "cl-stack-idna" "0.2.0")
                (:version "unicode-backend-cl-unicode" "0.1.1")
                (:version "mail-protocol" "0.4.0"))
   :pathname "src"
