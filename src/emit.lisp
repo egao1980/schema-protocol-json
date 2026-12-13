@@ -128,7 +128,80 @@
           (setf extra (first extra)))
         (setf (gethash "additionalProperties" ht) (eq extra :allow)))
       (setf (gethash "title" ht) (string-downcase (symbol-name (class-name class))))
+      (let ((source (gethash class *class-sources*)))
+        (when source
+          (merge-source-keywords ht source class defs)))
       ht)))
+
+;;; Compiled classes: write back what the validator checks (#19) ------------------
+
+(defparameter +source-skipped-keywords+
+  '("$schema" "$id" "$defs" "definitions" "properties")
+  "Class-level source keywords emit does not copy: document framing,
+   definitions (emitted from the classes) and properties (merged per slot).")
+
+(defun %source-ref (ref class defs)
+  "Local definition REF of compiled CLASS → ref into the emitted defs."
+  (let* ((key (%local-def-key ref))
+         (sym (and key (find-symbol (%sanitize key)
+                                    (symbol-package (class-name class))))))
+    (if (and sym (typep (find-class sym nil) 'schema-class))
+        (def-ref (ensure-def sym defs))
+        ref)))
+
+(defun %source-copy (node class defs &optional (mode :schema))
+  "Copy of source schema NODE. MODE :schema rewrites local $refs to the
+   emitted defs; :map is a name → schema table; :data is copied as is."
+  (cond
+    ((hash-table-p node)
+     (let ((out (make-hash-table :test #'equal)))
+       (maphash
+        (lambda (k v)
+          (setf (gethash k out)
+                (ecase mode
+                  (:data (%source-copy v class defs :data))
+                  (:map (%source-copy v class defs :schema))
+                  (:schema
+                   (cond
+                     ((and (equal k "$ref") (stringp v)) (%source-ref v class defs))
+                     ((member k '("const" "enum" "default" "examples") :test #'equal)
+                      (%source-copy v class defs :data))
+                     ((member k '("properties" "patternProperties" "$defs" "definitions"
+                                  "dependentSchemas" "dependencies")
+                              :test #'equal)
+                      (%source-copy v class defs :map))
+                     (t (%source-copy v class defs :schema)))))))
+        node)
+       out))
+    ((and (vectorp node) (not (stringp node)))
+     (map 'vector (lambda (x) (%source-copy x class defs mode)) node))
+    (t node)))
+
+(defun merge-source-keywords (ht node class defs)
+  "Write the keywords of source NODE that compiled CLASS checks through its
+   validator back into HT, the schema emitted from the class."
+  (let ((props (gethash "properties" ht))
+        (source-props (gethash "properties" node)))
+    ;; a property the slot type cannot express is copied whole
+    (when (and (hash-table-p props) (hash-table-p source-props))
+      (maphash (lambda (k v)
+                 (when (needs-validator-p v)
+                   (setf (gethash (stringify-key k) props)
+                         (%source-copy v class defs))))
+               source-props))
+    ;; a definition with neither type nor properties is a keyword node
+    (unless (or (nth-value 1 (gethash "type" node)) (hash-table-p source-props))
+      (remhash "type" ht)
+      (remhash "properties" ht)
+      (remhash "additionalProperties" ht))
+    (let ((rest (make-hash-table :test #'equal)))
+      (maphash (lambda (k v)
+                 (unless (member k +source-skipped-keywords+ :test #'equal)
+                   (setf (gethash k rest) v)))
+               node)
+      (maphash (lambda (k v) (setf (gethash k ht) v))
+               (%source-copy rest class defs)))
+    ht))
 
 (defun ensure-def (name defs)
   (let ((key (string-downcase (symbol-name name))))

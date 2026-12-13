@@ -6,6 +6,10 @@
 (defvar *pattern-sources* (make-hash-table :test #'eq)
   "Pattern predicate → its ECMA-262 source, so emit can write it back.")
 
+(defvar *class-sources* (make-hash-table :test #'eq)
+  "Compiled schema-class → the JSON Schema node it came from, so emit can
+   write back the keywords the class cannot express (#19).")
+
 
 (defun detect-draft (table)
   "$schema of TABLE → dialect name, or NIL (absent / not a standard URI)."
