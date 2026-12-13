@@ -4,7 +4,7 @@ JSON Schema for [`schema-protocol`](https://github.com/egao1980/schema-protocol)
 
 | System | Role | OCI |
 |--------|------|-----|
-| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.5.0** |
+| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.5.1** |
 | `schema-protocol-json/formats` | Built-in `format` checkers on stack libraries | same package |
 | `schema-protocol-json/http` | Opt-in `http-resolver` for remote `$ref` (http-protocol) | same package |
 
@@ -170,6 +170,7 @@ Compile (0.4.0):
 - local `$ref` (`#/$defs/…`, `#/definitions/…`) become nested classes.
 - `pattern` becomes a `:pattern` predicate using the ECMA-262 translation; emit writes the source back.
 - Keywords a schema-class cannot express (`oneOf` without a discriminator, `not`, `allOf`, `if`/`then`/`else`, `multipleOf`, `uniqueItems`, `patternProperties`, schema-valued `additionalProperties`, tuple `items`, …) are checked by the validator. `parse` runs it from a `validate-object :after` method on the dumped object and signals `json-schema-validation-error` (a `schema-validation-error`). So `oneOf` means exactly one, even though the slot type is `(or …)`.
+- `emit` of a compiled class writes those keywords back (0.5.1): a property the slot type cannot express is copied from the source schema, and so are class-level keywords (`allOf`, `not`, `patternProperties`, …). Local `$ref`s in the copy point at the emitted `$defs` / `definitions`. The emitted schema accepts the same documents as the source. Copied keywords keep the source draft's spelling: emit to another draft does not translate them (e.g. tuple `items` vs `prefixItems`).
 
 Arrays (0.1.4): a sequence slot's `:min-length` / `:max-length` emit `minItems` / `maxItems` on the array only, as `schema-protocol` 0.2.3 checks them on the container. `items` keeps format and range, not the length.
 

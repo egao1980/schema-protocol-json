@@ -266,6 +266,8 @@
 
 (defun %fill-class (ctx name node &key supers)
   (let ((class (%fill-class-1 ctx name node :supers supers)))
+    (when (and class (hash-table-p node))
+      (setf (gethash class *class-sources*) node))
     (when (and class (needs-validator-p node) (compile-ctx-validator ctx))
       (setf (gethash class *class-validators*)
             (validator-for-node (compile-ctx-validator ctx) node)))

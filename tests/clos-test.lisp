@@ -33,6 +33,74 @@
     (ok (signals (schema-protocol:parse class (%ht "n" 10)) 'schema-validation-error))
     (ok (signals (schema-protocol:parse class (%ht "tags" #("a" "a"))) 'schema-validation-error))))
 
+(defun %same-verdicts (source emitted docs)
+  "Docs on which SOURCE and EMITTED (JSON Schema tables) disagree."
+  (let ((a (compile-validator source))
+        (b (compile-validator emitted)))
+    (remove-if (lambda (doc)
+                 (eq (valid-instance-p a doc) (valid-instance-p b doc)))
+               docs)))
+
+(deftest emit-compiled-keeps-delegated-keywords
+  ;; #19: emit of a compiled class writes back what its validator checks
+  (let* ((src (%json "{\"$schema\": \"https://json-schema.org/draft/2020-12/schema\",
+  \"title\": \"emit19-customer\", \"type\": \"object\",
+  \"properties\": {
+    \"contact\": {\"oneOf\": [{\"type\": \"string\", \"pattern\": \"@\"},
+                             {\"type\": \"string\", \"pattern\": \"^[+]?[0-9 ]+$\"}]},
+    \"tags\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}, \"uniqueItems\": true}}}"))
+         (class (compile-schema src))
+         (emitted (normalize-json (emit class :draft :2020-12)))
+         (props (gethash "properties" emitted))
+         (contact (gethash "contact" props)))
+    (ok (= 2 (length (gethash "oneOf" contact))))
+    (ok (null (nth-value 1 (gethash "anyOf" contact))))
+    (ok (equal "@" (gethash "pattern" (aref (gethash "oneOf" contact) 0))))
+    (ok (gethash "uniqueItems" (gethash "tags" props)))
+    (ok (valid-instance-p (%meta-validator :2020-12) emitted))
+    (let ((v (compile-validator emitted)))
+      (dolist (doc (list (%ht "contact" "call me") (%ht "tags" #("a" "a"))))
+        (ok (signals (schema-protocol:parse class doc) 'schema-validation-error))
+        (ng (valid-instance-p v doc)))
+      (ok (valid-instance-p v (%ht "contact" "a@b" "tags" #("a" "b")))))))
+
+(deftest emit-compiled-keeps-refs-and-class-keywords
+  ;; #19: refs inside copied keywords point at emitted defs; class-level
+  ;; allOf / patternProperties / not survive; emit to another draft
+  (let* ((src (%json "{\"type\": \"object\", \"title\": \"emit19-card\",
+  \"definitions\": {\"emit19-phone\": {\"type\": \"string\", \"pattern\": \"^[0-9]+$\"},
+                    \"emit19-either\": {\"oneOf\": [{\"type\": \"integer\"}, {\"type\": \"boolean\"}]}},
+  \"properties\": {
+    \"contact\": {\"oneOf\": [{\"$ref\": \"#/definitions/emit19-phone\"},
+                             {\"type\": \"string\", \"pattern\": \"@\"}]},
+    \"flag\": {\"$ref\": \"#/definitions/emit19-either\"},
+    \"n\": {\"type\": \"integer\", \"multipleOf\": 5}},
+  \"patternProperties\": {\"^x-\": {\"type\": \"integer\"}},
+  \"not\": {\"required\": [\"forbidden\"]},
+  \"allOf\": [{\"required\": [\"contact\"]}]}"))
+         (class (compile-schema src))
+         (docs (list (%ht "contact" "123")
+                     (%ht "contact" "a@b")
+                     (%ht "contact" "abc")
+                     (%ht)
+                     (%ht "contact" "123" "x-a" 1)
+                     (%ht "contact" "123" "x-a" "s")
+                     (%ht "contact" "123" "forbidden" 1)
+                     (%ht "contact" "123" "flag" 1)
+                     (%ht "contact" "123" "flag" "s")
+                     (%ht "contact" "123" "n" 10)
+                     (%ht "contact" "123" "n" 7))))
+    (dolist (draft '(:draft-07 :2020-12))
+      (let* ((emitted (normalize-json (emit class :draft draft)))
+             (defs (gethash (if (eq draft :2020-12) "$defs" "definitions") emitted))
+             (ref (gethash "$ref" (aref (gethash "oneOf" (gethash "contact" (gethash "properties" emitted))) 0))))
+        (ok (valid-instance-p (%meta-validator draft) emitted)
+            (format nil "valid against the ~A meta-schema" draft))
+        (ok (equal (if (eq draft :2020-12) "#/$defs/emit19-phone" "#/definitions/emit19-phone") ref))
+        (ok (equal "string" (gethash "type" (gethash "emit19-phone" defs))))
+        (ok (null (%same-verdicts src emitted docs))
+            (format nil "source and ~A emit agree on every document" draft))))))
+
 (deftest emit-default
   ;; #13: constant slot defaults are written as "default"
   (defschema %js-paging ()
