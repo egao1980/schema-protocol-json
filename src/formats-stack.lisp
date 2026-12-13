@@ -51,13 +51,30 @@
   (handler-case (ip-protocol:ipv6-address-p (ip-protocol:parse-ip string))
     (error () nil)))
 
+(defun %trailing-stop-p (string)
+  "STRING ends with a full stop UTS #46 maps to \".\" (ICU accepts it)."
+  (and (plusp (length string))
+       (member (char-code (char string (1- (length string))))
+               '(#x2E #x3002 #xFF0E #xFF61))))
+
 (defun %check-idn-hostname (string)
   (and (plusp (length string))
-       (%parses-p (cl-stack-idna:to-ascii string))))
+       (not (%trailing-stop-p string))
+       (%parses-p (cl-stack-idna:to-ascii string :check-contexto-p t))))
 
 (defun %check-hostname (string)
-  (and (%ascii-only-p string)
-       (%check-idn-hostname string)))
+  ;; RFC 1123 LDH labels: no hyphen at either end, "--" in positions 3-4
+  ;; is fine; A-labels are still decoded and checked
+  (and (plusp (length string))
+       (%ascii-only-p string)
+       (not (%trailing-stop-p string))
+       (every (lambda (label)
+                (and (plusp (length label))
+                     (char/= #\- (char label 0))
+                     (char/= #\- (char label (1- (length label))))))
+              (uiop:split-string string :separator "."))
+       (%parses-p (cl-stack-idna:to-ascii string :check-contexto-p t
+                                                 :check-hyphens-p nil))))
 
 (defun %check-idn-email (string)
   (handler-case

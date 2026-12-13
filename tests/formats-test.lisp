@@ -55,6 +55,19 @@
   (ng (%fmt-valid-p "duration" "PT0.5S") "no fraction")
   (ng (%fmt-valid-p "duration" "P")))
 
+(deftest format-hostname-idna-options
+  ;; #20: cl-stack-idna 0.2.0 options per format
+  (ok (%fmt-valid-p "hostname" "ab--cd.example") "RFC 1123 LDH label")
+  (ng (%fmt-valid-p "hostname" "example.") "trailing dot")
+  (ng (%fmt-valid-p "hostname" "xn--al-0ea") "CONTEXTO in an A-label")
+  (ok (%fmt-valid-p "hostname" "xn--ll-0ea"))
+  (ng (%fmt-valid-p "idn-hostname" (format nil "a~Cl" (code-char #xB7))) "CONTEXTO middle dot")
+  (ok (%fmt-valid-p "idn-hostname" (format nil "l~Cl" (code-char #xB7))))
+  (ng (%fmt-valid-p "idn-hostname" (format nil "~C" (code-char #x30FB))) "lone katakana middle dot")
+  (dolist (stop '(#x2E #x3002 #xFF0E #xFF61))
+    (ng (%fmt-valid-p "idn-hostname" (format nil "example~C" (code-char stop)))
+        (format nil "trailing U+~4,'0X" stop))))
+
 (deftest format-assertion-vocabulary
   ;; 2020-12 meta-schema with the format-assertion vocabulary asserts by itself
   (let ((registry (make-schema-registry)))
