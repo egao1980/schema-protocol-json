@@ -75,9 +75,11 @@
            (lambda (ch)
              (member (unicode-protocol:general-category ch) cats)))))
       ((member key '("Script" "sc" "Script_Extensions" "scx") :test #'string=)
-       (let ((script (intern (string-upcase (substitute #\- #\_ value)) :keyword)))
-         (lambda (ch)
-           (eq (unicode-protocol:int-property ch :script) script)))))))
+       (let ((script (find-symbol (string-upcase (substitute #\- #\_ value)) :keyword)))
+         ;; never intern a name from a schema (#33); unknown → NIL → pattern error
+         (when script
+           (lambda (ch)
+             (eq (unicode-protocol:int-property ch :script) script))))))))
 
 (defvar *regex-property-resolver* #'%property-predicate
   "Function NAME → predicate (character → boolean) for \\p{NAME}, or NIL.
@@ -89,6 +91,22 @@
     (let ((s (subseq pattern start (+ start count))))
       (when (every (lambda (c) (digit-char-p c 16)) s)
         (parse-integer s :radix 16)))))
+
+(defun %negated-class-property (kind)
+  (ecase kind (#\d "ecma-not-d") (#\w "ecma-not-w") (#\s "ecma-not-s")))
+
+(defun %ecma-class-member-p (kind ch)
+  (ecase kind
+    (#\d (char<= #\0 ch #\9))
+    (#\w (or (char<= #\a ch #\z) (char<= #\A ch #\Z) (char<= #\0 ch #\9) (char= ch #\_)))
+    (#\s (find ch +ecma-space-chars+))))
+
+(defun %internal-property (name)
+  "Predicate for the property names ECMA-REGEX->PPCRE writes itself, or NIL."
+  (let ((kind (cond ((string= name "ecma-not-d") #\d)
+                    ((string= name "ecma-not-w") #\w)
+                    ((string= name "ecma-not-s") #\s))))
+    (and kind (lambda (ch) (not (%ecma-class-member-p kind ch))))))
 
 (defun ecma-regex->ppcre (pattern)
   "Translate ECMA-262 PATTERN to cl-ppcre syntax (a string)."
@@ -136,8 +154,9 @@
                       (incf i)
                       (let ((k (char-downcase c)))
                         (if in-class
-                            ;; negated set inside a class: cl-ppcre's own escape
-                            (format out "\\~C" c)
+                            ;; ECMA complement inside a class (#28): an internal
+                            ;; property COMPILE-ECMA-REGEX resolves
+                            (format out "\\p{~A}" (%negated-class-property k))
                             (progn (write-string "[^" out) (%class-items k out) (write-char #\] out)))))
                      (#\b (incf i)
                       (if in-class
@@ -223,17 +242,62 @@
         (when in-class
           (error 'json-schema-regex-error :pattern pattern :cause "unterminated ["))))))
 
+(defvar *max-regex-steps* 1000000
+  "Backtracking budget of one pattern match: steps through repeated groups
+   that can backtrack, plus 64 per character of the string. Past it the
+   match signals JSON-SCHEMA-LIMIT-ERROR (limit :REGEX-STEPS). NIL: no limit.")
+
+(defvar *regex-budget* nil
+  "Steps left in the current REGEX-MATCH-P call, NIL outside one.")
+
+(defun %regex-step (pos)
+  (when (and *regex-budget* (minusp (decf *regex-budget*)))
+    (error 'json-schema-limit-error
+           :limit :regex-steps :value *max-regex-steps*
+           :message "pattern backtracks too much on this string"))
+  pos)
+
+(defun %backtracking-p (tree)
+  "TREE (cl-ppcre parse tree) has a repetition, alternation or back-reference."
+  (and (consp tree)
+       (or (member (first tree) '(:greedy-repetition :non-greedy-repetition
+                                  :alternation :back-reference))
+           (some #'%backtracking-p (rest tree)))))
+
+(defun %count-steps (tree)
+  "Put a step counter into every repetition whose body can backtrack, so
+   nested quantifiers cannot run unbounded (#33)."
+  (cond
+    ((atom tree) tree)
+    ((member (first tree) '(:char-class :inverted-char-class :property :inverted-property
+                            :filter))
+     tree)
+    ((and (member (first tree) '(:greedy-repetition :non-greedy-repetition))
+          (%backtracking-p (fourth tree)))
+     (list (first tree) (second tree) (third tree)
+           (list :sequence (list :filter #'%regex-step 0) (%count-steps (fourth tree)))))
+    (t (cons (first tree) (mapcar #'%count-steps (rest tree))))))
+
 (defun compile-ecma-regex (pattern)
   "ECMA-262 PATTERN → cl-ppcre scanner. Signals JSON-SCHEMA-REGEX-ERROR.
    Callers cache scanners per compiled validator."
   (handler-case
-      (let ((cl-ppcre:*allow-named-registers* t)
-            (cl-ppcre:*property-resolver*
-              (or *regex-property-resolver* cl-ppcre:*property-resolver*)))
-        (cl-ppcre:create-scanner (ecma-regex->ppcre pattern)))
+      (let* ((user (or *regex-property-resolver* cl-ppcre:*property-resolver*))
+             (cl-ppcre:*allow-named-registers* t)
+             (cl-ppcre:*property-resolver*
+               (lambda (name)
+                 (or (%internal-property name)
+                     (and user (funcall user name))
+                     (error 'json-schema-regex-error
+                            :pattern pattern
+                            :cause (format nil "unknown property \\p{~A}" name))))))
+        (cl-ppcre:create-scanner
+         (%count-steps (cl-ppcre:parse-string (ecma-regex->ppcre pattern)))))
     (json-schema-regex-error (e) (error e))
     (error (e)
       (error 'json-schema-regex-error :pattern pattern :cause e))))
 
 (defun regex-match-p (scanner string)
-  (and (cl-ppcre:scan scanner string) t))
+  (let ((*regex-budget* (and *max-regex-steps*
+                             (+ *max-regex-steps* (* 64 (length string))))))
+    (and (cl-ppcre:scan scanner string) t)))

@@ -141,3 +141,87 @@
   (let ((schema (%json "{\"$defs\":{\"é\":{\"type\":\"integer\"}},\"$ref\":\"#/$defs/%C3%A9\"}")))
     (ok (valid-instance-p schema 1))
     (ng (valid-instance-p schema "x"))))
+
+(deftest lisp-lists-are-arrays
+  ;; #27: a plain list is a JSON array, in schemas and in instances
+  (ng (valid-instance-p '(:type "object" :required ("name")) (make-hash-table :test 'equal)))
+  (ng (valid-instance-p '(:type "object" :required #("name")) (make-hash-table :test 'equal)))
+  (ng (valid-instance-p (%json "{\"maxItems\":1,\"items\":{\"type\":\"string\"}}") '(1 2 3)))
+  (ng (valid-instance-p (%json "{\"items\":{\"type\":\"string\"}}") '(1 2 3)))
+  (ok (valid-instance-p (%json "{\"maxItems\":3,\"items\":{\"type\":\"integer\"}}") '(1 2 3)))
+  (ok (valid-instance-p '(:|allOf| #((:type "integer")) :|enum| (2 4)) 4))
+  (ng (valid-instance-p '(:|allOf| #((:type "integer")) :|enum| (2 4)) 3)))
+
+(deftest keyword-value-types
+  ;; #27: a keyword value of the wrong JSON type is an invalid schema
+  (dolist (text '("{\"required\":\"name\"}" "{\"maxLength\":\"3\"}" "{\"minItems\":-1}"
+                  "{\"maxItems\":1.5}" "{\"allOf\":{}}" "{\"properties\":[]}"
+                  "{\"type\":3}" "{\"pattern\":1}" "{\"uniqueItems\":\"yes\"}"
+                  "{\"multipleOf\":0}" "{\"enum\":1}" "{\"required\":[1]}"))
+    (ok (signals (compile-validator (%json text)) 'json-schema-invalid-schema) text))
+  (ok (valid-instance-p (%json "{\"maxLength\":3.0,\"required\":[]}") "abc")))
+
+(defun %pattern-p (pattern string)
+  (valid-instance-p (%json (format nil "{\"pattern\":~S}" pattern)) string))
+
+(deftest regex-negated-class-escapes
+  ;; #28: \D \W \S inside brackets are the ECMA complements
+  (let ((cyrillic (format nil "p~Cypal" (code-char #x430)))
+        (arabic-3 (string (code-char #x663)))
+        (nbsp (string (code-char #xA0))))
+    (ok (%pattern-p "^[^\\W_]+$" "abc1"))
+    (ng (%pattern-p "^[^\\W_]+$" cyrillic))
+    (ng (%pattern-p "^[^\\W_]+$" arabic-3))
+    (ng (%pattern-p "^[^\\W_]+$" "a_b"))
+    (ok (%pattern-p "^[\\W]$" "é"))
+    (ng (%pattern-p "^[\\W]$" "a"))
+    (ok (%pattern-p "^[\\S]$" "a"))
+    (ng (%pattern-p "^[\\S]$" nbsp))
+    (ok (%pattern-p "^[^\\S]$" nbsp))
+    (ng (%pattern-p "^[^\\S]$" "a"))
+    (ok (%pattern-p "^[\\D]$" arabic-3))
+    (ng (%pattern-p "^[\\D]$" "3"))
+    (ok (%pattern-p "^[\\Dx]$" "x"))
+    (ok (%pattern-p "^[a\\S]+$" "ab"))))
+
+(defun %seconds-since (start)
+  (/ (- (get-internal-real-time) start) internal-time-units-per-second))
+
+(deftest unique-items-near-linear
+  ;; #30: objects and arrays hash over their contents
+  (let ((v (compile-validator (%json "{\"uniqueItems\":true}")))
+        (objs (coerce (loop for i below 50000 collect (%ht "id" i)) 'vector))
+        (arrs (coerce (loop for i below 20000 collect (vector 0 0 0 0 i)) 'vector))
+        (start (get-internal-real-time)))
+    (ok (valid-instance-p v objs))
+    (ok (valid-instance-p v arrs))
+    (ok (< (%seconds-since start) 2))
+    ;; equal objects in another key order, 1 = 1.0, nested
+    (let ((dups (coerce (loop for i below 20 collect (%ht "k" i)) 'vector)))
+      (setf (aref dups 19) (%ht "k" 3.0d0))
+      (ng (valid-instance-p v dups))
+      (setf (aref dups 19) (%ht "a" 1 "b" (vector 1 (%ht "c" 2))))
+      (setf (aref dups 18) (%ht "b" (vector 1.0d0 (%ht "c" 2)) "a" 1))
+      (ng (valid-instance-p v dups))
+      (setf (aref dups 18) (%ht "b" (vector 1 (%ht "c" 3)) "a" 1))
+      (ok (valid-instance-p v dups)))))
+
+(deftest regex-step-limit
+  ;; #33: catastrophic backtracking stops with a limit error
+  (let ((v (compile-validator (%json "{\"pattern\":\"^(a+)+$\"}")))
+        (start (get-internal-real-time)))
+    (ok (signals (valid-instance-p v (format nil "~A!" (make-string 40 :initial-element #\a)))
+                 'json-schema-limit-error))
+    (ok (< (%seconds-since start) 5))
+    (ok (valid-instance-p v (make-string 100000 :initial-element #\a)))
+    (ok (valid-instance-p (%json "{\"pattern\":\"^(ab|c)*$\"}")
+                          (with-output-to-string (s) (dotimes (i 2000) (write-string "abc" s)))))))
+
+(deftest regex-unknown-script
+  ;; #33: an unknown script name is a pattern error and interns nothing
+  (let ((name (format nil "Zzqq_Nosuch~36R" (random (expt 36 8) (make-random-state t)))))
+    (ok (signals (compile-validator (%json (format nil "{\"pattern\":\"\\\\p{Script=~A}\"}" name)))
+                 'json-schema-regex-error))
+    (ng (find-symbol (string-upcase (substitute #\- #\_ name)) :keyword)))
+  (ok (%pattern-p "^\\p{Script=Greek}+$" "αβ"))
+  (ng (%pattern-p "^\\p{Script=Greek}+$" "ab")))

@@ -59,7 +59,8 @@
        (dolist (pair value out)
          (setf (gethash (stringify-key (car pair)) out) (stringify-json (cdr pair))))))
     ((listp value)
-     (mapcar #'stringify-json value))
+     ;; a plain list is a JSON array (#27); NIL stays false
+     (if value (map 'vector #'stringify-json value) value))
     (t value)))
 
 (defun %maybe-decode (source format)
