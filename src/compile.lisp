@@ -4,6 +4,7 @@
 
 (defstruct compile-ctx
   (package *generated-package*)
+  (owner (gensym "SCHEMA-DOCUMENT"))
   (root-name nil)
   (root-node nil)
   (validator nil)
@@ -81,6 +82,22 @@
     (when req
       (map nil (lambda (k) (setf (gethash (stringify-key k) out) t)) req))
     out))
+
+(defvar *class-owners* (make-hash-table :test #'eq)
+  "Class name → (document . schema node) COMPILE-SCHEMA made it from (#31).
+   The document is its root $id, or a token per COMPILE-SCHEMA call.")
+
+(defun %claim-class (ctx sym node)
+  "Record that CTX's document defines SYM from NODE. When another document
+   made SYM from a different schema: JSON-SCHEMA-CLASS-CLASH, restart
+   CONTINUE redefines it."
+  (let ((old (gethash sym *class-owners*))
+        (owner (compile-ctx-owner ctx)))
+    (when (and old
+               (not (equal (car old) owner))
+               (not (json-equal (cdr old) node)))
+      (cerror "Redefine the class from the new schema." 'json-schema-class-clash :name sym))
+    (setf (gethash sym *class-owners*) (cons owner node))))
 
 (defun %ensure-shell (ctx name)
   (let ((sym (%name-symbol name ctx)))
@@ -210,6 +227,7 @@
   (let ((sym (%name-symbol name ctx)))
     (when (gethash sym (compile-ctx-filled ctx))
       (return-from fill-tagged (find-class sym)))
+    (%claim-class ctx sym node)
     (setf (gethash sym (compile-ctx-filled ctx)) t)
     (let* ((disc (%js-get node "discriminator"))
            (prop (%js-get disc "propertyName"))
@@ -279,6 +297,7 @@
   (let ((sym (%name-symbol name ctx)))
     (when (gethash sym (compile-ctx-filled ctx))
       (return-from %fill-class-1 (find-class sym)))
+    (%claim-class ctx sym node)
     (setf (gethash sym (compile-ctx-filled ctx)) t)
     (let* ((props (%js-get node "properties"))
            (req (required-set node))
@@ -299,19 +318,28 @@
   "JSON Schema document → schema-class. NAME defaults to title or a generated symbol.
    Keywords a schema-class cannot express (oneOf exactly-one, not, allOf,
    if/then/else, patternProperties, uniqueItems, multipleOf, …) are checked by
-   the JSON Schema validator after parse (VALIDATE-OBJECT :after)."
+   the JSON Schema validator after parse (VALIDATE-OBJECT :after).
+   A class another schema already made under the same name signals
+   JSON-SCHEMA-CLASS-CLASH (restart CONTINUE redefines it); pass :PACKAGE
+   to keep unrelated documents apart."
   (let* ((table (table-from-source source :format format))
          (title (%js-get table "title"))
+         (id (or (%js-get table "$id") (%js-get table "id")))
          (name (or name
                    (and title (%name-symbol title
                                             (make-compile-ctx :package package)))
                    (gentemp "SCHEMA" package)))
          (ctx (make-compile-ctx :package package
+                                :owner (if (stringp id) id (gensym "SCHEMA-DOCUMENT"))
                                 :root-name (%name-symbol name (make-compile-ctx :package package))
                                 :root-node table
                                 :validator (and (needs-validator-p table :deep t)
                                                 (compile-validator table :draft draft)))))
     (register-defs ctx table)
+    ;; refuse a clash before any class changes
+    (%claim-class ctx (compile-ctx-root-name ctx) table)
+    (maphash (lambda (k v) (%claim-class ctx (%name-symbol k ctx) v))
+             (compile-ctx-defs ctx))
     (%ensure-shell ctx (compile-ctx-root-name ctx))
     (maphash (lambda (k v)
                (declare (ignore v))

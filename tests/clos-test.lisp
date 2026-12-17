@@ -33,6 +33,32 @@
     (ok (signals (schema-protocol:parse class (%ht "n" 10)) 'schema-validation-error))
     (ok (signals (schema-protocol:parse class (%ht "tags" #("a" "a"))) 'schema-validation-error))))
 
+(deftest compile-schema-name-clash
+  ;; #31: another document's definition of the same name does not redefine the class
+  (let* ((a-text "{\"title\":\"clash31-root\",\"type\":\"object\",
+  \"properties\":{\"item\":{\"$ref\":\"#/$defs/Clash31item\"}},\"required\":[\"item\"],
+  \"$defs\":{\"Clash31item\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},
+    \"required\":[\"name\"],\"additionalProperties\":false}}}")
+         (b (%json "{\"title\":\"clash31-other\",\"type\":\"object\",
+  \"$defs\":{\"Clash31item\":{\"type\":\"object\",\"properties\":{\"evil\":{\"type\":\"integer\"}}}}}"))
+         (root (compile-schema (%json a-text))))
+    (ok (signals (compile-schema b) 'json-schema-class-clash))
+    (ok (schema-protocol:parse root (%ht "item" (%ht "name" "x"))))
+    (ok (signals (schema-protocol:parse root (%ht "item" (%ht "evil" 1)))
+                 'schema-validation-error))
+    ;; the same document again (a fresh decode) is no clash
+    (ok (eq root (compile-schema (%json a-text))))
+    ;; its own package: no clash
+    (let ((pkg (make-package (format nil "CLASH31-~D" (random 1000000)) :use '())))
+      (unwind-protect
+           (ok (compile-schema b :package pkg))
+        (delete-package pkg)))
+    ;; CONTINUE redefines on purpose
+    (ok (handler-bind ((json-schema-class-clash #'continue))
+          (prog1 (compile-schema b)
+            ;; and back, so the test can run again in the same image
+            (compile-schema (%json a-text)))))))
+
 (defun %same-verdicts (source emitted docs)
   "Docs on which SOURCE and EMITTED (JSON Schema tables) disagree."
   (let ((a (compile-validator source))

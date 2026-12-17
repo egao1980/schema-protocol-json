@@ -32,6 +32,16 @@
                      (json-schema-regex-error-pattern c)
                      (json-schema-error-cause c)))))
 
+(define-condition json-schema-class-clash (json-schema-error)
+  ((name :initarg :name :reader json-schema-class-clash-name))
+  (:report (lambda (c s)
+             (format s "COMPILE-SCHEMA would redefine ~S, compiled from another schema~@[: ~A~]"
+                     (json-schema-class-clash-name c)
+                     (json-schema-error-message c))))
+  (:documentation "COMPILE-SCHEMA was about to redefine a class made from a different
+   schema (another document with the same title or definition name). Pass
+   :PACKAGE to keep the documents apart. Restart CONTINUE redefines the class."))
+
 (define-condition json-schema-unknown-dialect (json-schema-error)
   ((uri :initarg :uri :reader json-schema-unknown-dialect-uri))
   (:report (lambda (c s)

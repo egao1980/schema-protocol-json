@@ -42,19 +42,31 @@
           (every #'json-equal a b)))
     (t nil)))
 
-(defun json-hash (value)
-  "Hash consistent with JSON-EQUAL (used by uniqueItems)."
-  (cond
-    ((json-number-p value)
-     (if (json-integer-p value) (sxhash (round value)) (sxhash (rational value))))
-    ((stringp value) (sxhash value))
-    ((json-object-p value) (+ 7 (hash-table-count value)))
-    ((json-array-p value)
-     (let ((h (length value)))
-       (loop for x across value for i below 4
-             do (setf h (logand most-positive-fixnum (+ (* h 31) (json-hash x)))))
-       h))
-    (t (sxhash value))))
+(defun json-hash (value &optional (depth 8))
+  "Hash consistent with JSON-EQUAL (used by uniqueItems). Objects hash over
+   their keys and values in any order, arrays over all items (#30), down to
+   DEPTH levels; below that only sizes count."
+  (flet ((mix (h x) (logand most-positive-fixnum (+ (* 31 (logand h #xFFFFFFFFFFFF)) x))))
+    (cond
+      ((json-number-p value)
+       (if (json-integer-p value) (sxhash (round value)) (sxhash (rational value))))
+      ((stringp value) (sxhash value))
+      ((json-object-p value)
+       (let ((h (+ 7 (hash-table-count value))))
+         (when (plusp depth)
+           ;; addition is order-independent
+           (maphash (lambda (k v)
+                      (setf h (logand most-positive-fixnum
+                                      (+ h (mix (sxhash k) (json-hash v (1- depth)))))))
+                    value))
+         h))
+      ((json-array-p value)
+       (let ((h (length value)))
+         (when (plusp depth)
+           (loop for x across value
+                 do (setf h (mix h (json-hash x (1- depth))))))
+         h))
+      (t (sxhash value)))))
 
 ;;; Instance normalization ---------------------------------------------------
 

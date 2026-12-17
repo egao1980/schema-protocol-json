@@ -118,6 +118,8 @@
            #:normalize-json
            #:wire-json
            #:pattern-predicate
-           #:needs-validator-p))
+           #:needs-validator-p
+           #:*max-regex-steps*
+           #:json-schema-class-clash))
 
 (in-package #:schema-protocol-json)

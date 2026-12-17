@@ -224,6 +224,45 @@
         ((string= kw "unevaluatedProperties") 3)
         (t 0)))
 
+;;; Keyword value types (#27): a value of the wrong JSON type is an invalid
+;;; schema, never a keyword dropped without a word.
+
+(defun %non-negative-integer-p (v) (and (json-integer-p v) (>= v 0)))
+(defun %string-array-p (v) (and (json-array-p v) (every #'stringp v)))
+(defun %schema-p (v) (or (json-object-p v) (json-bool-p v)))
+
+(defparameter *keyword-value-types*
+  (let ((table (make-hash-table :test #'equal)))
+    (flet ((def (pred what &rest kws)
+             (dolist (kw kws) (setf (gethash kw table) (cons pred what)))))
+      (def #'%non-negative-integer-p "a non-negative integer"
+           "maxLength" "minLength" "maxItems" "minItems" "maxProperties" "minProperties")
+      (def (lambda (v) (and (json-number-p v) (plusp v))) "a number above 0" "multipleOf")
+      (def #'json-number-p "a number" "maximum" "minimum" "exclusiveMaximum" "exclusiveMinimum")
+      (def #'stringp "a string" "pattern" "format")
+      (def #'json-bool-p "a boolean" "uniqueItems")
+      (def #'%string-array-p "an array of strings" "required")
+      (def #'json-array-p "an array" "enum" "prefixItems")
+      (def (lambda (v) (and (json-array-p v) (every #'%schema-p v))) "an array of schemas"
+           "allOf" "anyOf" "oneOf")
+      (def (lambda (v) (or (stringp v) (%string-array-p v))) "a string or an array of strings"
+           "type")
+      (def #'json-object-p "an object"
+           "properties" "patternProperties" "dependentSchemas" "dependencies")
+      (def (lambda (v) (and (json-object-p v)
+                            (loop for x being the hash-values of v always (%string-array-p x))))
+           "an object of string arrays" "dependentRequired"))
+    table)
+  "Keyword → (predicate . description) of the values it allows.")
+
+(defun %check-keyword-value (kw value abs)
+  (let ((entry (gethash kw *keyword-value-types*)))
+    (when (and entry (not (funcall (car entry) value)))
+      (error 'json-schema-invalid-schema
+             :schema-location abs
+             :message (format nil "~A must be ~A, got ~A" kw (cdr entry)
+                              (or (json-type-of value) (type-of value)))))))
+
 (defun build-schema-fn (session node info cnode)
   (let* ((dialect (info-dialect info))
          (legacy-ref (and (< (dialect-order dialect) 2019)
@@ -237,7 +276,8 @@
                           (keyword-active-p info kw))
                  (let* ((abs (concatenate 'string (info-location info) "/"
                                           (escape-pointer-token kw)))
-                        (kfn (funcall compiler value node info session abs)))
+                        (kfn (progn (%check-keyword-value kw value abs)
+                               (funcall compiler value node info session abs))))
                    (when kfn
                      (when (member kw '("unevaluatedItems" "unevaluatedProperties")
                                    :test #'string=)

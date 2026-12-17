@@ -68,6 +68,19 @@
     (ng (%fmt-valid-p "idn-hostname" (format nil "example~C" (code-char stop)))
         (format nil "trailing U+~4,'0X" stop))))
 
+(deftest format-hostname-ldh
+  ;; #29: hostname labels are letters, digits and hyphens, 1-63 long, 253 in all
+  (dolist (s '("example.com:80" "exa/mple.com" "ex ample.com" "exam!ple.com"
+               "not_a_valid_host_name" "exa_mple.com" "a..b" ".a" "a."))
+    (ng (%fmt-valid-p "hostname" s) s))
+  (let ((l63 (make-string 63 :initial-element #\a)))
+    (ok (%fmt-valid-p "hostname" (format nil "~A.com" l63)))
+    (ng (%fmt-valid-p "hostname" (format nil "a~A.com" l63)))
+    (ok (%fmt-valid-p "hostname" (format nil "~A.~A.~A.~A" l63 l63 l63 (subseq l63 0 61))))
+    (ng (%fmt-valid-p "hostname" (format nil "~A.~A.~A.~A" l63 l63 l63 (subseq l63 0 62)))))
+  (ok (%fmt-valid-p "hostname" "a-1.B2.example"))
+  (ok (%fmt-valid-p "hostname" "xn--ll-0ea")))
+
 (deftest format-assertion-vocabulary
   ;; 2020-12 meta-schema with the format-assertion vocabulary asserts by itself
   (let ((registry (make-schema-registry)))
@@ -116,3 +129,73 @@
     ;; size cap
     (ok (signals (compile-validator schema :resolver (make-http-resolver :max-bytes 4))
                  'json-schema-limit-error))))
+
+(defclass %redirect-backend (http-protocol:http-backend)
+  ((requests :initform '() :accessor %requests)))
+
+(defun %mock-response (url status &key location (body ""))
+  (let ((headers (make-hash-table :test #'equal)))
+    (when location (setf (gethash "location" headers) location))
+    (make-instance 'http-protocol:http-response
+                   :status status :headers headers :url url
+                   :body (http-protocol:make-octet-input-stream
+                          (http-protocol:coerce-to-octets body)))))
+
+(defmethod http-protocol:send ((backend %redirect-backend) client request &key)
+  (declare (ignore client))
+  (push request (%requests backend))
+  (let ((url (http-protocol:http-request-url request)))
+    (cond
+      ((search "/hop.json" url) (%mock-response url 302 :location "/int.json"))
+      ((search "/evil.json" url)
+       (%mock-response url 302 :location "http://169.254.169.254/latest/meta-data"))
+      ((search "/loop.json" url) (%mock-response url 301 :location url))
+      ((search "/big.json" url)
+       (%mock-response url 200 :body (make-string 100000 :initial-element #\Space)))
+      (t (%mock-response url 200 :body "{\"type\":\"integer\"}")))))
+
+(deftest http-resolver-redirects-and-limits
+  ;; #32: every hop is checked, the body is read under the cap, a timeout is set
+  (let* ((backend (make-instance '%redirect-backend))
+         (http-protocol:*http-backend* backend)
+         (allow '("schemas.example.com")))
+    (flet ((ref (path) (%json (format nil "{\"$ref\":\"~A\"}" path)))
+           (requests () (prog1 (%requests backend) (setf (%requests backend) '()))))
+      (ok (valid-instance-p (compile-validator (ref "https://schemas.example.com/hop.json")
+                                               :resolver (make-http-resolver :allowed-hosts allow))
+                            1))
+      (let ((reqs (requests)))
+        (ok (= 2 (length reqs)))
+        (ok (every (lambda (q) (eql 0 (http-protocol:http-request-max-redirects q))) reqs))
+        (ok (every #'http-protocol:http-request-timeout reqs)))
+      ;; a redirect off the allow-list: refused, the second request never made
+      (ok (signals (compile-validator (ref "https://schemas.example.com/evil.json")
+                                      :resolver (make-http-resolver :allowed-hosts allow))
+                   'json-schema-ref-error))
+      (ok (= 1 (length (requests))))
+      ;; no allow-list: loopback / link-local / private literals are refused
+      (ok (signals (compile-validator (ref "https://schemas.example.com/evil.json")
+                                      :resolver (make-http-resolver))
+                   'json-schema-ref-error))
+      (ok (= 1 (length (requests))))
+      (dolist (uri '("http://169.254.169.254/x.json" "http://127.0.0.1:8080/x.json"
+                     "http://[::1]/x.json" "http://10.0.0.1/x.json"))
+        (ok (signals (compile-validator (ref uri) :resolver (make-http-resolver))
+                     'json-schema-ref-error)
+            uri))
+      (ok (null (requests)))
+      ;; asked for: private literals allowed
+      (ok (valid-instance-p (compile-validator (ref "http://127.0.0.1:8080/x.json")
+                                               :resolver (make-http-resolver
+                                                          :allow-private-addresses t))
+                            1))
+      (requests)
+      ;; redirect loop
+      (ok (signals (compile-validator (ref "https://schemas.example.com/loop.json")
+                                      :resolver (make-http-resolver :allowed-hosts allow))
+                   'json-schema-ref-error))
+      (ok (<= (length (requests)) 6))
+      ;; size cap while reading
+      (ok (signals (compile-validator (ref "https://schemas.example.com/big.json")
+                                      :resolver (make-http-resolver :max-bytes 1000))
+                   'json-schema-limit-error)))))

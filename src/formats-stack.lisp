@@ -62,17 +62,21 @@
        (not (%trailing-stop-p string))
        (%parses-p (cl-stack-idna:to-ascii string :check-contexto-p t))))
 
+(defun %ldh-label-p (label)
+  "RFC 1123 label: 1-63 letters, digits and hyphens, no hyphen at either end."
+  (and (<= 1 (length label) 63)
+       (every (lambda (c)
+                (or (char<= #\a c #\z) (char<= #\A c #\Z) (char<= #\0 c #\9) (char= c #\-)))
+              label)
+       (char/= #\- (char label 0))
+       (char/= #\- (char label (1- (length label))))))
+
 (defun %check-hostname (string)
-  ;; RFC 1123 LDH labels: no hyphen at either end, "--" in positions 3-4
-  ;; is fine; A-labels are still decoded and checked
-  (and (plusp (length string))
-       (%ascii-only-p string)
-       (not (%trailing-stop-p string))
-       (every (lambda (label)
-                (and (plusp (length label))
-                     (char/= #\- (char label 0))
-                     (char/= #\- (char label (1- (length label))))))
-              (uiop:split-string string :separator "."))
+  ;; LDH labels checked here (#29): cl-stack-idna's to-ascii lets ports,
+  ;; slashes and spaces through; "--" in positions 3-4 is fine; A-labels
+  ;; are still decoded and checked
+  (and (<= 1 (length string) 253)
+       (every #'%ldh-label-p (uiop:split-string string :separator "."))
        (%parses-p (cl-stack-idna:to-ascii string :check-contexto-p t
                                                  :check-hyphens-p nil))))
 

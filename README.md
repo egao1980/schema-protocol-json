@@ -4,7 +4,7 @@ JSON Schema for [`schema-protocol`](https://github.com/egao1980/schema-protocol)
 
 | System | Role | OCI |
 |--------|------|-----|
-| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.5.3** |
+| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.6.0** |
 | `schema-protocol-json/formats` | Built-in `format` checkers on stack libraries | same package |
 | `schema-protocol-json/http` | Opt-in `http-resolver` for remote `$ref` (http-protocol) | same package |
 
@@ -26,7 +26,7 @@ JSON Schema for [`schema-protocol`](https://github.com/egao1980/schema-protocol)
 ```
 
 - **Compile once, validate many.** `compile-validator` resolves every `$ref`, compiles regexes and builds closures; the validator is read-only afterwards and safe to share between threads.
-- **Values** are json-protocol trees: objects = `equal` hash-tables, arrays = vectors, `null` = `:null`, `false`/`true` = `nil`/`t`. Plists and alists are converted.
+- **Values** are json-protocol trees: objects = `equal` hash-tables, arrays = vectors, `null` = `:null`, `false`/`true` = `nil`/`t`. Plists and alists are converted; any other non-empty list is an array (0.6.0). A keyword value of the wrong JSON type (`"required": "name"`) signals `json-schema-invalid-schema`.
 - **Dialect** comes from `$schema`; `:draft` (or `*default-draft*`, `:2020-12`) applies when there is none. Embedded resources and referenced documents keep their own `$schema`, so a 2020-12 schema can `$ref` a draft-07 one.
 - **Output** (`evaluate-instance … :output`): `:flag`, `:basic` (flat list) and `:detailed` (nested), with `keywordLocation`, `absoluteKeywordLocation` and `instanceLocation`, as JSON-ready hash-tables. `validate-instance` puts the leaf errors in `schema-validation-error-issues` and the basic output in `json-schema-validation-error-output`.
 - **Full semantics:** annotation collection for `unevaluatedProperties` / `unevaluatedItems`, dynamic scope for `$dynamicRef` / `$recursiveRef`, `$id` / `$anchor` / `$dynamicAnchor` / draft-04 `id` resolution, bundled (compound) schemas, `$vocabulary` from custom meta-schemas.
@@ -43,7 +43,7 @@ The official meta-schemas of all five drafts ship in `metaschemas/` and resolve 
 
 `*schema-resolver*` defaults to `offline-resolver`, which fetches nothing. A resolver is a function or a `schema-resolver` with a `resolve-schema-uri` method returning a JSON tree or `NIL`.
 
-Remote documents over HTTP(S) are opt-in: load `schema-protocol-json/http` and pass the resolver. It uses `http-protocol` with your `*http-backend*` (for example `http-backend-async`), caches per resolver, and can be limited to hosts and a size.
+Remote documents over HTTP(S) are opt-in: load `schema-protocol-json/http` and pass the resolver. It uses `http-protocol` with your `*http-backend*` (for example `http-backend-async`), caches per resolver, and can be limited to hosts and a size. Redirects are followed by the resolver, one hop at a time, each checked against `:allowed-hosts` (`:max-redirects`, 5). The body is read under `:max-bytes`; `:timeout` (30 s) goes to every request. With no allow-list, loopback, private, link-local and unspecified IP literals are refused unless `:allow-private-addresses t`. Host names are not resolved, so use `:allowed-hosts` for schemas you did not write.
 
 ```lisp
 (asdf:load-system "schema-protocol-json/http")
@@ -62,12 +62,13 @@ Errors are conditions with restarts:
 | `json-schema-unknown-dialect` | `$schema` is neither standard nor registered | `use-value` (a draft keyword) |
 | `json-schema-unknown-vocabulary` | a meta-schema requires an unknown vocabulary | `continue` |
 | `json-schema-invalid-schema` / `json-schema-regex-error` | bad keyword value / pattern | — |
-| `json-schema-limit-error` | evaluation nested deeper than `:max-depth` (`*max-evaluation-depth*`, 512) | — |
+| `json-schema-limit-error` | evaluation nested deeper than `:max-depth` (`*max-evaluation-depth*`, 512); a pattern that backtracks past `*max-regex-steps*` (limit `:regex-steps`); a remote body over `:max-bytes` | — |
+| `json-schema-class-clash` | `compile-schema` would redefine a class another schema made under the same name | `continue` (redefine) |
 | `json-schema-ref-cycle` | a `$ref` chain applies the same schema to the same value again | — |
 
 ### Regular expressions
 
-Patterns are ECMA-262 (`u` flag). They run on cl-ppcre after a translation step: `\d` `\w` `\s` `\b` use the ECMA sets (`\d` is ASCII only, `\s` includes the Unicode spaces), `.` stops at line terminators, `$` means end of input (no "before a final newline"), `\uXXXX` / `\u{…}` / surrogate pairs become the code point, `\cX` / `\0` / `\v` become control characters, and `\p{…}` / `\P{…}` (General_Category and Script) are answered by `unicode-protocol`. Not covered: ECMA-only syntax cl-ppcre rejects (for example a lone `{`), and Perl-only syntax cl-ppcre accepts where ECMA would refuse.
+Patterns are ECMA-262 (`u` flag). They run on cl-ppcre after a translation step: `\d` `\w` `\s` `\b` use the ECMA sets (`\d` is ASCII only, `\s` includes the Unicode spaces), `.` stops at line terminators, `$` means end of input (no "before a final newline"), `\uXXXX` / `\u{…}` / surrogate pairs become the code point, `\cX` / `\0` / `\v` become control characters, and `\p{…}` / `\P{…}` (General_Category and Script) are answered by `unicode-protocol` (an unknown script name is a pattern error). Inside brackets `\D` `\W` `\S` are the ECMA complements too. Repeated groups that can backtrack count steps: past `*max-regex-steps*` (1,000,000, plus 64 per character; `nil` turns it off) the match signals `json-schema-limit-error`. Not covered: ECMA-only syntax cl-ppcre rejects (for example a lone `{`), and Perl-only syntax cl-ppcre accepts where ECMA would refuse.
 
 ### format
 
@@ -78,7 +79,7 @@ Patterns are ECMA-262 (`u` flag). They run on cl-ppcre after a translation step:
 | `date-time` `date` `time` | datetime-protocol | strict RFC 3339; `date-time` also takes RFC 9557 suffixes (`[Europe/London]`, `[u-ca=chinese]`), an unknown zone name is still valid syntax (0.5.2) |
 | `duration` | datetime-protocol | RFC 3339 Appendix A grammar (0.5.2) |
 | `ipv4` `ipv6` | ip-protocol | non-ASCII digits, IPv4-tail IPv6 ([ip-protocol#5](https://github.com/egao1980/ip-protocol/issues/5)) |
-| `hostname` `idn-hostname` | cl-stack-idna | UTS #46 with CONTEXTO; `hostname` allows RFC 1123 `ab--cd`; trailing full stops rejected (0.5.3). Left: IDNA2008-only rejections ([cl-stack-idna#7](https://github.com/egao1980/cl-stack-idna/issues/7)) |
+| `hostname` `idn-hostname` | cl-stack-idna | UTS #46 with CONTEXTO; `hostname` allows RFC 1123 `ab--cd`; trailing full stops rejected (0.5.3); labels are letters, digits and hyphens only, 1–63 long, 253 in all (0.6.0). Left: IDNA2008-only rejections ([cl-stack-idna#7](https://github.com/egao1980/cl-stack-idna/issues/7)) |
 | `email` `idn-email` | mail-protocol | domain literals, label hyphens ([mail-protocol#25](https://github.com/egao1980/mail-protocol/issues/25)) |
 | `uri` `uri-reference` `iri` `iri-reference` | quri | lenient parse ([cl-stack#672](https://github.com/egao1980/cl-stack/issues/672)) |
 | `uri-template` | — | no RFC 6570 parser in the stack (cl-stack#672) |
@@ -168,6 +169,7 @@ Emit defaults to Draft-07; `:draft` picks the dialect (`:draft-04` … `:2020-12
 Compile (0.4.0):
 
 - local `$ref` (`#/$defs/…`, `#/definitions/…`) become nested classes.
+- Class names come from `title`, definition keys and property names, in `*generated-package*` unless you pass `:package`. A name another schema already compiled to a different definition signals `json-schema-class-clash` (0.6.0); compiling the same schema again, or one with the same root `$id`, redefines quietly.
 - `pattern` becomes a `:pattern` predicate using the ECMA-262 translation; emit writes the source back.
 - Keywords a schema-class cannot express (`oneOf` without a discriminator, `not`, `allOf`, `if`/`then`/`else`, `multipleOf`, `uniqueItems`, `patternProperties`, schema-valued `additionalProperties`, tuple `items`, …) are checked by the validator. `parse` runs it from a `validate-object :after` method on the dumped object and signals `json-schema-validation-error` (a `schema-validation-error`). So `oneOf` means exactly one, even though the slot type is `(or …)`.
 - `emit` of a compiled class writes those keywords back (0.5.1): a property the slot type cannot express is copied from the source schema, and so are class-level keywords (`allOf`, `not`, `patternProperties`, …). Local `$ref`s in the copy point at the emitted `$defs` / `definitions`. The emitted schema accepts the same documents as the source. Copied keywords keep the source draft's spelling: emit to another draft does not translate them (e.g. tuple `items` vs `prefixItems`).

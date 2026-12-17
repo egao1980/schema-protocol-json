@@ -1,5 +1,5 @@
 (defsystem "schema-protocol-json"
-  :version "0.5.3"
+  :version "0.6.0"
   :description "JSON Schema parse/generate/validate for schema-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -47,7 +47,8 @@
 
 (defsystem "schema-protocol-json/http"
   :description "Remote $ref over HTTP(S) through http-protocol (opt-in resolver)"
-  :depends-on ("schema-protocol-json" (:version "http-protocol" "0.5.2"))
+  :depends-on ("schema-protocol-json" (:version "http-protocol" "0.7.3")
+               (:version "ip-protocol" "0.2.0"))
   :pathname "src"
   :components ((:file "http-resolver")))
 
