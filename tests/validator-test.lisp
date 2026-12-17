@@ -217,6 +217,20 @@
     (ok (valid-instance-p (%json "{\"pattern\":\"^(ab|c)*$\"}")
                           (with-output-to-string (s) (dotimes (i 2000) (write-string "abc" s)))))))
 
+(deftest regex-recursion-limit
+  ;; #35: a long string on a repeated group: a limit error or an answer, never a storage condition
+  (let ((v (compile-validator (%json "{\"pattern\":\"^(ab|c)*$\"}")))
+        (long (with-output-to-string (s) (dotimes (i 20000) (write-string "abc" s))))
+        (start (get-internal-real-time)))
+    (dotimes (round 3)
+      (let ((outcome (handler-case (if (valid-instance-p v long) :valid :invalid)
+                       (json-schema-limit-error (e) (json-schema-limit-error-limit e))
+                       (storage-condition () :storage-condition))))
+        (ok (member outcome '(:valid :regex-stack)) (format nil "round ~D: ~S" round outcome))))
+    (ok (< (%seconds-since start) 10))
+    (ok (valid-instance-p v "ababcc"))
+    (ng (valid-instance-p v "abd"))))
+
 (deftest regex-unknown-script
   ;; #33: an unknown script name is a pattern error and interns nothing
   (let ((name (format nil "Zzqq_Nosuch~36R" (random (expt 36 8) (make-random-state t)))))

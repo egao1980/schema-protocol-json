@@ -4,7 +4,7 @@ JSON Schema for [`schema-protocol`](https://github.com/egao1980/schema-protocol)
 
 | System | Role | OCI |
 |--------|------|-----|
-| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.6.0** |
+| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.6.1** |
 | `schema-protocol-json/formats` | Built-in `format` checkers on stack libraries | same package |
 | `schema-protocol-json/http` | Opt-in `http-resolver` for remote `$ref` (http-protocol) | same package |
 
@@ -43,7 +43,7 @@ The official meta-schemas of all five drafts ship in `metaschemas/` and resolve 
 
 `*schema-resolver*` defaults to `offline-resolver`, which fetches nothing. A resolver is a function or a `schema-resolver` with a `resolve-schema-uri` method returning a JSON tree or `NIL`.
 
-Remote documents over HTTP(S) are opt-in: load `schema-protocol-json/http` and pass the resolver. It uses `http-protocol` with your `*http-backend*` (for example `http-backend-async`), caches per resolver, and can be limited to hosts and a size. Redirects are followed by the resolver, one hop at a time, each checked against `:allowed-hosts` (`:max-redirects`, 5). The body is read under `:max-bytes`; `:timeout` (30 s) goes to every request. With no allow-list, loopback, private, link-local and unspecified IP literals are refused unless `:allow-private-addresses t`. Host names are not resolved, so use `:allowed-hosts` for schemas you did not write.
+Remote documents over HTTP(S) are opt-in: load `schema-protocol-json/http` and pass the resolver. It uses `http-protocol` with your `*http-backend*` (for example `http-backend-async`), caches per resolver, and can be limited to hosts and a size. Redirects are followed by the resolver, one hop at a time, each checked against `:allowed-hosts` (`:max-redirects`, 5). The body is read under `:max-bytes`; `:timeout` (30 s) goes to every request. With no allow-list, IP literals that are not global addresses are refused unless `:allow-private-addresses t`: loopback, private, link-local, unspecified, multicast, the special-purpose ranges (0/8, 100.64/10, 240/4, IPv4-compatible, Teredo, …), NAT64 and 6to4 around such an IPv4 address, zoned IPv6 (`[fe80::1%25en0]`), and hosts that end in a number but are not a canonical IPv4 literal (`127.1`, `2130706433`, `0x7f.0.0.1`, `0177.0.0.1`), which resolvers read as addresses (0.6.1). Host names are not resolved, so use `:allowed-hosts` for schemas you did not write.
 
 ```lisp
 (asdf:load-system "schema-protocol-json/http")
@@ -62,13 +62,13 @@ Errors are conditions with restarts:
 | `json-schema-unknown-dialect` | `$schema` is neither standard nor registered | `use-value` (a draft keyword) |
 | `json-schema-unknown-vocabulary` | a meta-schema requires an unknown vocabulary | `continue` |
 | `json-schema-invalid-schema` / `json-schema-regex-error` | bad keyword value / pattern | — |
-| `json-schema-limit-error` | evaluation nested deeper than `:max-depth` (`*max-evaluation-depth*`, 512); a pattern that backtracks past `*max-regex-steps*` (limit `:regex-steps`); a remote body over `:max-bytes` | — |
+| `json-schema-limit-error` | evaluation nested deeper than `:max-depth` (`*max-evaluation-depth*`, 512); a pattern that backtracks past `*max-regex-steps*` (limit `:regex-steps`); a repeated group whose recursion runs out of stack on a long string (limit `:regex-stack`, 0.6.1); a remote body over `:max-bytes` | — |
 | `json-schema-class-clash` | `compile-schema` would redefine a class another schema made under the same name | `continue` (redefine) |
 | `json-schema-ref-cycle` | a `$ref` chain applies the same schema to the same value again | — |
 
 ### Regular expressions
 
-Patterns are ECMA-262 (`u` flag). They run on cl-ppcre after a translation step: `\d` `\w` `\s` `\b` use the ECMA sets (`\d` is ASCII only, `\s` includes the Unicode spaces), `.` stops at line terminators, `$` means end of input (no "before a final newline"), `\uXXXX` / `\u{…}` / surrogate pairs become the code point, `\cX` / `\0` / `\v` become control characters, and `\p{…}` / `\P{…}` (General_Category and Script) are answered by `unicode-protocol` (an unknown script name is a pattern error). Inside brackets `\D` `\W` `\S` are the ECMA complements too. Repeated groups that can backtrack count steps: past `*max-regex-steps*` (1,000,000, plus 64 per character; `nil` turns it off) the match signals `json-schema-limit-error`. Not covered: ECMA-only syntax cl-ppcre rejects (for example a lone `{`), and Perl-only syntax cl-ppcre accepts where ECMA would refuse.
+Patterns are ECMA-262 (`u` flag). They run on cl-ppcre after a translation step: `\d` `\w` `\s` `\b` use the ECMA sets (`\d` is ASCII only, `\s` includes the Unicode spaces), `.` stops at line terminators, `$` means end of input (no "before a final newline"), `\uXXXX` / `\u{…}` / surrogate pairs become the code point, `\cX` / `\0` / `\v` become control characters, and `\p{…}` / `\P{…}` (General_Category and Script) are answered by `unicode-protocol` (an unknown script name is a pattern error). Inside brackets `\D` `\W` `\S` are the ECMA complements too. Repeated groups that can backtrack count steps: past `*max-regex-steps*` (1,000,000, plus 64 per character; `nil` turns it off) the match signals `json-schema-limit-error`. cl-ppcre recurses once per iteration of a group that is not a single character (`^(ab|c)*$`), so a long enough string runs the stack out: the match signals `json-schema-limit-error` with limit `:regex-stack` instead of a storage condition. Not covered: ECMA-only syntax cl-ppcre rejects (for example a lone `{`), and Perl-only syntax cl-ppcre accepts where ECMA would refuse.
 
 ### format
 

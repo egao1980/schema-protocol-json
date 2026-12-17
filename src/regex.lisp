@@ -298,6 +298,14 @@
       (error 'json-schema-regex-error :pattern pattern :cause e))))
 
 (defun regex-match-p (scanner string)
+  ;; cl-ppcre recurses once per iteration of a repeated group whose body is
+  ;; not a single character: a long string runs the stack out (#35). The
+  ;; storage condition is caught here, where the stack is unwound, and
+  ;; becomes a limit error the caller can handle.
   (let ((*regex-budget* (and *max-regex-steps*
                              (+ *max-regex-steps* (* 64 (length string))))))
-    (and (cl-ppcre:scan scanner string) t)))
+    (handler-case (and (cl-ppcre:scan scanner string) t)
+      (storage-condition ()
+        (error 'json-schema-limit-error
+               :limit :regex-stack :value (length string)
+               :message "pattern recursion ran out of stack on this string")))))
