@@ -199,3 +199,28 @@
       (ok (signals (compile-validator (ref "https://schemas.example.com/big.json")
                                       :resolver (make-http-resolver :max-bytes 1000))
                    'json-schema-limit-error)))))
+
+(deftest http-resolver-address-forms
+  ;; #36: numeric hosts resolvers read as addresses, scoped and embedded IPv6, special ranges
+  (let* ((backend (make-instance '%redirect-backend))
+         (http-protocol:*http-backend* backend))
+    (flet ((ref (host) (%json (format nil "{\"$ref\":\"http://~A/x.json\"}" host))))
+      (dolist (host '("127.1" "2130706433" "0x7f.0.0.1" "0177.0.0.1" "127.0.0.1."
+                      "[fe80::1%25en0]" "[2001:db8::1%25eth0]" "0.1.2.3" "100.64.0.1"
+                      "255.255.255.255" "224.0.0.1" "[::127.0.0.1]" "[64:ff9b::7f00:1]"
+                      "[2002:7f00:1::]" "[2002:a00:1::]" "[fd00::1]" "[ff02::1]"
+                      "[::ffff:127.0.0.1]" "[::ffff:7f00:1]"))
+        (ok (signals (compile-validator (ref host) :resolver (make-http-resolver))
+                     'json-schema-ref-error)
+            host))
+      (ok (null (%requests backend)))
+      ;; public literals and names still go out
+      (dolist (host '("93.184.215.14" "[2606:2800:21f:cb07:6820:80da:af6b:8b2c]"
+                      "[64:ff9b::5db8:d70e]" "cafe.be" "schemas.example.com"))
+        (ok (valid-instance-p (compile-validator (ref host) :resolver (make-http-resolver)) 1)
+            host))
+      ;; asked for: numeric forms allowed too
+      (ok (valid-instance-p (compile-validator (ref "127.1")
+                                               :resolver (make-http-resolver
+                                                          :allow-private-addresses t))
+                            1)))))
