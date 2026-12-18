@@ -1,15 +1,16 @@
 (defsystem "schema-protocol-json"
-  :version "0.6.2"
+  :version "0.7.0"
   :description "JSON Schema parse/generate/validate for schema-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "schema-protocol" "0.2.3") "closer-mop" "cl-ppcre"
                (:version "quri" "0.7.3") (:version "json-protocol" "0.3.0")
                (:version "json-backend-jzon" "0.3.1")
-               (:version "unicode-protocol" "0.1.2")
+               (:version "unicode-protocol" "0.2.0")
                (:version "json-patch" "0.1.0")
-               (:feature :sbcl "unicode-backend-sbcl")
-               (:feature (:not :sbcl) "unicode-backend-cl-unicode"))
+               ;; The best Unicode backend for this Lisp: ICU where cl-stack-icu has
+               ;; natives, else the implementation's tables, else cl-unicode (cl-stack#932).
+               (:version "cl-stack-unicode" "0.1.0"))
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -39,8 +40,8 @@
   :depends-on ("schema-protocol-json"
                (:version "datetime-protocol" "0.7.0")
                (:version "ip-protocol" "0.1.1")
-               (:version "cl-stack-idna" "0.2.0")
-               (:version "unicode-backend-cl-unicode" "0.1.1")
+               (:version "cl-stack-idna" "0.4.0")
+               (:version "cl-stack-unicode" "0.1.0")
                (:version "mail-protocol" "0.4.0"))
   :pathname "src"
   :components ((:file "formats-stack")))

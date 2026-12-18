@@ -4,7 +4,7 @@ JSON Schema for [`schema-protocol`](https://github.com/egao1980/schema-protocol)
 
 | System | Role | OCI |
 |--------|------|-----|
-| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.6.1** |
+| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.7.0** |
 | `schema-protocol-json/formats` | Built-in `format` checkers on stack libraries | same package |
 | `schema-protocol-json/http` | Opt-in `http-resolver` for remote `$ref` (http-protocol) | same package |
 
@@ -68,7 +68,7 @@ Errors are conditions with restarts:
 
 ### Regular expressions
 
-Patterns are ECMA-262 (`u` flag). They run on cl-ppcre after a translation step: `\d` `\w` `\s` `\b` use the ECMA sets (`\d` is ASCII only, `\s` includes the Unicode spaces), `.` stops at line terminators, `$` means end of input (no "before a final newline"), `\uXXXX` / `\u{…}` / surrogate pairs become the code point, `\cX` / `\0` / `\v` become control characters, and `\p{…}` / `\P{…}` (General_Category and Script) are answered by `unicode-protocol` (an unknown script name is a pattern error). Inside brackets `\D` `\W` `\S` are the ECMA complements too. Repeated groups that can backtrack count steps: past `*max-regex-steps*` (1,000,000, plus 64 per character; `nil` turns it off) the match signals `json-schema-limit-error`. cl-ppcre recurses once per iteration of a group that is not a single character (`^(ab|c)*$`), so a long enough string runs the stack out: the match signals `json-schema-limit-error` with limit `:regex-stack` instead of a storage condition. Not covered: ECMA-only syntax cl-ppcre rejects (for example a lone `{`), and Perl-only syntax cl-ppcre accepts where ECMA would refuse.
+Patterns are ECMA-262 (`u` flag). They run on cl-ppcre after a translation step: `\d` `\w` `\s` `\b` use the ECMA sets (`\d` is ASCII only, `\s` includes the Unicode spaces), `.` stops at line terminators, `$` means end of input (no "before a final newline"), `\uXXXX` / `\u{…}` / surrogate pairs become the code point, `\cX` / `\0` / `\v` become control characters, and `\p{…}` / `\P{…}` (General_Category and Script) are answered by `unicode-protocol` (an unknown script name is a pattern error). Since 0.7.0 the backend comes from `cl-stack-unicode`: ICU where cl-stack-icu has natives, else the Lisp's own tables, else cl-unicode ([cl-stack#932](https://github.com/egao1980/cl-stack/issues/932)). Inside brackets `\D` `\W` `\S` are the ECMA complements too. Repeated groups that can backtrack count steps: past `*max-regex-steps*` (1,000,000, plus 64 per character; `nil` turns it off) the match signals `json-schema-limit-error`. cl-ppcre recurses once per iteration of a group that is not a single character (`^(ab|c)*$`), so a long enough string runs the stack out: the match signals `json-schema-limit-error` with limit `:regex-stack` instead of a storage condition. Not covered: ECMA-only syntax cl-ppcre rejects (for example a lone `{`), and Perl-only syntax cl-ppcre accepts where ECMA would refuse.
 
 ### format
 
