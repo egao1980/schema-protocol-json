@@ -32,7 +32,7 @@
   (side number))
 
 (defparameter *node-emitted* '(%node-user %node-address %node-shape))
-(defparameter *node-drafts* '(:draft-04 :draft-06 :draft-07 :2019-09 :2020-12))
+(defparameter *node-drafts* (reverse (mapcar #'cdr *suite-drafts*)))
 
 (defun node-dir ()
   (asdf:system-relative-pathname "schema-protocol-json" "tests/node/fixtures/"))
@@ -71,15 +71,19 @@
 
 (defun node-fixtures ()
   "Alist relative path → JSON value."
-  (let ((out '()))
+  (let* ((root (suite-dir))
+         (required (directory (merge-pathnames "*.json" root)))
+         (optional (remove-if (lambda (path)
+                                (uiop:string-prefix-p "format" (file-namestring path)))
+                              (directory (merge-pathnames "optional/*.json" root))))
+         (out '()))
     (loop for (version . draft) in *suite-drafts*
           for table = (make-hash-table :test #'equal)
-          do (dolist (path (directory (merge-pathnames "*.json" (suite-dir))))
-               (setf (gethash (file-namestring path) table) (%suite-flags path version draft)))
-             (dolist (path (directory (merge-pathnames "optional/*.json" (suite-dir))))
-               (unless (uiop:string-prefix-p "format" (file-namestring path))
-                 (setf (gethash (concatenate 'string "optional/" (file-namestring path)) table)
-                       (%suite-flags path version draft))))
+          do (flet ((record-file (path prefix)
+                      (setf (gethash (concatenate 'string prefix (file-namestring path)) table)
+                            (%suite-flags path version draft))))
+               (dolist (path required) (record-file path ""))
+               (dolist (path optional) (record-file path "optional/")))
              (push (cons (format nil "results/~(~A~).json" draft) table) out))
     (dolist (name *node-emitted*)
       (dolist (draft *node-drafts*)

@@ -1,5 +1,5 @@
 (defsystem "schema-protocol-json"
-  :version "0.6.1"
+  :version "0.6.2"
   :description "JSON Schema parse/generate/validate for schema-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -63,8 +63,8 @@
                (:file "validator-test")
                (:file "formats-test")
                (:file "clos-test")
-               (:file "node-export")
                (:file "suite")
+               (:file "node-export")
                (:file "suite-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)

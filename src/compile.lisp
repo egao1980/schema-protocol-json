@@ -365,7 +365,7 @@
 (defun needs-validator-p (node &key deep)
   "True when NODE (or, with DEEP, any schema under it) uses a keyword
    the CLOS mapping cannot express."
-  (labels ((walk (n top)
+  (labels ((walk (n)
              (when (hash-table-p n)
                (loop for k being the hash-keys of n using (hash-value v)
                      thereis
@@ -373,19 +373,19 @@
                        ((string= k "oneOf") (not (hash-table-p (gethash "discriminator" n))))
                        ((string= k "additionalProperties") (hash-table-p v))
                        ((string= k "items") (or (and (vectorp v) (not (stringp v)))
-                                                (walk v nil)))
+                                                (walk v)))
                        ((member k '("properties" "$defs" "definitions") :test #'string=)
                         (and (or deep (string= k "properties"))
                              (hash-table-p v)
                              (loop for sub being the hash-values of v
-                                   thereis (walk sub nil))))
+                                   thereis (walk sub))))
                        ((string= k "anyOf")
-                        (and (vectorp v) (some (lambda (x) (walk x nil)) v)))
+                        (and (vectorp v) (some #'walk v)))
                        ((member k +clos-mapped-keywords+ :test #'string=) nil)
-                       ((and (plusp (length k)) (char= (char k 0) #\$)) nil)
+                       ((uiop:string-prefix-p "$" k) nil)
                        ((or (uiop:string-prefix-p "x-" k) (string= k "nullable")) nil)
                        (t t))))))
-    (walk node t)))
+    (walk node)))
 
 (defun validator-for-node (validator node)
   "A validator for NODE inside VALIDATOR's document (shares its compile session)."
