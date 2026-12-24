@@ -55,7 +55,8 @@
 
 (defsystem "schema-protocol-json/tests"
   :depends-on ("schema-protocol-json" "schema-protocol-json/formats"
-               "schema-protocol-json/http" "rove")
+               "schema-protocol-json/http"
+               (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
