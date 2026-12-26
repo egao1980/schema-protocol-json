@@ -1,11 +1,10 @@
 (defsystem "schema-protocol-json"
-  :version "0.7.0"
+  :version "0.7.1"
   :description "JSON Schema parse/generate/validate for schema-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "schema-protocol" "0.2.3") "closer-mop" "cl-ppcre"
-               (:version "quri" "0.7.3") (:version "json-protocol" "0.3.0")
-               (:version "json-backend-jzon" "0.3.1")
+               (:version "quri" "0.7.3") (:version "json-protocol" "0.22.0")
                (:version "unicode-protocol" "0.2.0")
                (:version "json-patch" "0.1.0")
                ;; The best Unicode backend for this Lisp: ICU where cl-stack-icu has
