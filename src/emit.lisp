@@ -20,6 +20,28 @@
     (setf (gethash key table) value))
   table)
 
+(defvar *exclusive-flags* nil
+  "True for draft-04: exclusiveMinimum is a flag beside minimum, not a number.")
+
+(defun %set-bound (table key exclusive-key type-bound slot-bound tighter-p)
+  "Write the tighter of TYPE-BOUND (NIL, *, N or (N) for exclusive) and SLOT-BOUND
+(inclusive, or NIL) to TABLE (#43). TIGHTER-P: #'> for a minimum, #'< for a maximum."
+  (let* ((exclusive (consp type-bound))
+         (number (cond (exclusive (first type-bound))
+                       ((eq type-bound '*) nil)
+                       (t type-bound))))
+    (when (and slot-bound (or (null number) (funcall tighter-p slot-bound number)))
+      (setf number slot-bound
+            exclusive nil))
+    (when number
+      (when (typep number 'ratio)       ; JSON has none
+        (setf number (float number 1d0)))
+      (cond ((not exclusive) (setf (gethash key table) number))
+            (*exclusive-flags* (setf (gethash key table) number
+                                     (gethash exclusive-key table) t))
+            (t (setf (gethash exclusive-key table) number))))
+    table))
+
 (defun type-json-schema (spec slot defs &key (lengths t))
   "JSON Schema for type SPEC of SLOT. LENGTHS NIL drops the slot's
    :min-length / :max-length: they bound the container only
@@ -42,10 +64,11 @@
            (setf (gethash "description" ht) (slot-description slot)))
          ht))
       ((:integer :number :real :float)
-       (let ((ht (%js "type" (if (eq kind :integer) "integer" "number"))))
-         (%set ht "minimum" (and slot (slot-minimum slot)))
-         (%set ht "maximum" (and slot (slot-maximum slot)))
-         ht))
+       (destructuring-bind (&optional low high) (type-args spec)
+         (let ((ht (%js "type" (if (eq kind :integer) "integer" "number"))))
+           (%set-bound ht "minimum" "exclusiveMinimum" low (and slot (slot-minimum slot)) #'>)
+           (%set-bound ht "maximum" "exclusiveMaximum" high (and slot (slot-maximum slot)) #'<)
+           ht)))
       (:boolean (%js "type" "boolean"))
       (:keyword (%js "type" "string"))
       (:symbol (%js "type" "string"))
@@ -214,6 +237,7 @@
   (let* ((*defs-key* (if (member (canonical-draft draft) '(:draft-04 :draft-06 :draft-07))
                          "definitions"
                          "$defs"))
+         (*exclusive-flags* (eq (canonical-draft draft) :draft-04))
          (class (schema-of schema))
          (defs (make-hash-table :test #'equal))
          (root (object-json-schema class defs)))
