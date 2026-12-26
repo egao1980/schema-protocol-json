@@ -3,6 +3,10 @@
 (defvar *defs-key* "$defs"
   "Where emit puts shared definitions: \"definitions\" up to draft-07, \"$defs\" after.")
 
+(defvar *def-keys*)
+(setf (documentation '*def-keys* 'variable)
+      "Class → its key in the definitions, for the EMIT-CLASS under way.")
+
 (defun def-ref (key)
   "\"#/$defs/KEY\" as a URI reference: pointer-escaped, then percent-encoded."
   (format nil "#/~A/~A" *defs-key* (quri:url-encode (escape-pointer-token key))))
@@ -94,10 +98,7 @@
                  (type-json-schema elt slot defs :lengths nil)))
          ht))
       (:nested
-       (let* ((name spec)
-              (ref (def-ref (string-downcase (symbol-name name)))))
-         (ensure-def name defs)
-         (%js "$ref" ref))))))
+       (%js "$ref" (def-ref (ensure-def spec defs)))))))
 
 (defun emit-tagged (class defs)
   (let* ((tag (schema-tag class))
@@ -106,10 +107,7 @@
          (mapping (make-hash-table :test #'equal))
          (one-of '()))
     (dolist (v (reverse (schema-variants class)))
-      (let* ((vname (class-name v))
-             (key (string-downcase (symbol-name vname)))
-             (ref (def-ref key)))
-        (ensure-def vname defs)
+      (let ((ref (def-ref (ensure-def (class-name v) defs))))
         (push (%js "$ref" ref) one-of)
         (dolist (tv (variant-tag-values v tag))
           (setf (gethash (stringify-key tv) mapping) ref))))
@@ -226,18 +224,39 @@
                (%source-copy rest class defs)))
     ht))
 
+(defun %free-def-key (class defs)
+  "The key for CLASS, new in DEFS: its downcased name; when another class has
+that one, PACKAGE.NAME, then PACKAGE.NAME-2 and up (#46)."
+  (let* ((symbol (class-name class))
+         (name (string-downcase (symbol-name symbol)))
+         (package (symbol-package symbol))
+         (qualified (format nil "~@[~A.~]~A"
+                            (and package (string-downcase (package-name package)))
+                            name)))
+    (flet ((free-p (key) (not (nth-value 1 (gethash key defs)))))
+      (cond ((free-p name) name)
+            ((free-p qualified) qualified)
+            (t (loop for n from 2
+                     for key = (format nil "~A-~D" qualified n)
+                     when (free-p key) return key))))))
+
 (defun ensure-def (name defs)
-  (let ((key (string-downcase (symbol-name name))))
-    (unless (gethash key defs)
-      (setf (gethash key defs) (make-hash-table :test #'equal))
-      (setf (gethash key defs) (object-json-schema (find-schema name) defs)))
-    key))
+  "The key in DEFS of the class named NAME, emitted there if it is not yet. Two
+classes never share a key."
+  (let ((class (find-schema name)))
+    (or (gethash class *def-keys*)
+        (let ((key (%free-def-key class defs)))
+          (setf (gethash class *def-keys*) key
+                (gethash key defs) (make-hash-table :test #'equal)) ; taken: CLASS may refer to itself
+          (setf (gethash key defs) (object-json-schema class defs))
+          key))))
 
 (defun emit-class (schema &key (draft :draft-07))
   (let* ((*defs-key* (if (member (canonical-draft draft) '(:draft-04 :draft-06 :draft-07))
                          "definitions"
                          "$defs"))
          (*exclusive-flags* (eq (canonical-draft draft) :draft-04))
+         (*def-keys* (make-hash-table :test #'eq))
          (class (schema-of schema))
          (defs (make-hash-table :test #'equal))
          (root (object-json-schema class defs)))

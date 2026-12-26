@@ -85,6 +85,41 @@
     (let ((home (slot-value obj (intern "HOME" (symbol-package (class-name class))))))
       (ok (equal "London" (slot-value home (intern "CITY" (symbol-package (class-name (class-of home))))))))))
 
+(deftest emit-same-downcased-name
+  (defschema pet () (name string :required t))
+  (defschema schema-protocol-json/tests.other:pet () (chip integer :required t))
+  (defschema |pet| () (weight number :required t) (parent (or null |pet|)))
+  (defschema |Pet| () (color string :required t))
+  (defschema %js-owner ()
+    (a pet) (b schema-protocol-json/tests.other:pet) (c |pet|) (d |Pet|) (e pet))
+  (let* ((js (emit '%js-owner))
+         (props (gethash "properties" js))
+         (defs (gethash "definitions" js)))
+    (ok (equal '("pet" "schema-protocol-json/tests.other.pet" "schema-protocol-json/tests.pet"
+                 "schema-protocol-json/tests.pet-2")
+               (sort (loop for key being the hash-keys of defs collect key) #'string<))
+        "one definition per class")
+    (ok (equal "#/definitions/pet" (gethash "$ref" (gethash "a" props))) "the first keeps its name")
+    (ok (equal (gethash "$ref" (gethash "a" props)) (gethash "$ref" (gethash "e" props))))
+    (testing "each reference means its own class"
+      (let ((v (compile-validator js))
+            (rex "{\"name\":\"Rex\"}") (chip "{\"chip\":7}") (red "{\"color\":\"red\"}")
+            (heavy "{\"weight\":2,\"parent\":{\"weight\":3,\"parent\":null}}"))
+        (flet ((valid-p (a b c d)
+                 (valid-instance-p
+                  v (json-protocol:decode
+                     (format nil "{\"a\":~A,\"b\":~A,\"c\":~A,\"d\":~A,\"e\":~A}" a b c d a)))))
+          (ok (valid-p rex chip heavy red))
+          (ng (valid-p rex rex heavy red))
+          (ng (valid-p rex chip chip red))
+          (ng (valid-p rex chip heavy heavy))))))
+  (testing "variants of a tagged schema"
+    (defschema %js-beast () (kind keyword) (:tag kind))
+    (defschema beast (%js-beast) (kind (eql :one) :default :one))
+    (defschema |beast| (%js-beast) (kind (eql :two) :default :two))
+    (let ((mapping (gethash "mapping" (gethash "discriminator" (emit '%js-beast)))))
+      (ng (equal (gethash "one" mapping) (gethash "two" mapping))))))
+
 (deftest emit-tagged-union
   (defschema %js-shape ()
     (kind keyword)
