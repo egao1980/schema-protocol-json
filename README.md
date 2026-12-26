@@ -4,7 +4,7 @@ JSON Schema for [`schema-protocol`](https://github.com/egao1980/schema-protocol)
 
 | System | Role | OCI |
 |--------|------|-----|
-| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.7.2** |
+| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.8.0** |
 | `schema-protocol-json/formats` | Built-in `format` checkers on stack libraries | same package |
 | `schema-protocol-json/http` | Opt-in `http-resolver` for remote `$ref` (http-protocol) | same package |
 
@@ -164,7 +164,7 @@ Compile once, validate 200 000 times, alternating a valid and an invalid instanc
   (stack-schema:parse class '(:name "Ada")))
 ```
 
-Emit defaults to Draft-07; `:draft` picks the dialect (`:draft-04` … `:2020-12`). Shared classes go to `definitions` up to draft-07 and to `$defs` after. Constant slot defaults emit `default`. Emitted schemas are checked against the official meta-schema of each draft in the tests. Tagged schemas emit OpenAPI `oneOf` + `discriminator`; compile rebuilds `:tag` + subclasses.
+Emit defaults to Draft-07; `:draft` picks the dialect (`:draft-04` … `:2020-12`). Shared classes go to `definitions` up to draft-07 and to `$defs` after, each under its downcased name. When two classes have the same one (two packages, or a difference in case only), the first keeps it and the next is `package.name`, then `package.name-2` (0.8.0). Constant slot defaults emit `default`. Emitted schemas are checked against the official meta-schema of each draft in the tests. Tagged schemas emit OpenAPI `oneOf` + `discriminator`; compile rebuilds `:tag` + subclasses.
 
 Compile (0.4.0):
 
