@@ -184,3 +184,46 @@
     (ok (schema-protocol:parse class (%ht "tags" (vector "a" "b"))))
     (ok (signals (schema-protocol:parse class (%ht "tags" (vector "a")))
                  'schema-validation-error))))
+
+(defun %number-keywords (type &key options (draft :draft-07))
+  "The emitted schema of a slot of TYPE with OPTIONS: (keyword value ...) without the type."
+  (let ((node (gethash "n" (gethash "properties"
+                                    (emit (make-schema nil `((n ,type ,@options))) :draft draft)))))
+    (loop for key in '("minimum" "exclusiveMinimum" "maximum" "exclusiveMaximum")
+          for (value found) = (multiple-value-list (gethash key node))
+          when found collect key and collect value)))
+
+(deftest-parametrize emit-type-bounds
+    ;; the bounds of a compound numeric type (#43)
+    ((type options expected)
+     ('(integer 1 20) '() '("minimum" 1 "maximum" 20))
+     ('(real 0 1) '() '("minimum" 0 "maximum" 1))
+     ('(float 0.5 2.5) '() '("minimum" 0.5 "maximum" 2.5))
+     ('(real 1/2) '() '("minimum" 0.5d0))
+     ('(integer (0) 5) '() '("exclusiveMinimum" 0 "maximum" 5))
+     ('(integer 0 (5)) '() '("minimum" 0 "exclusiveMaximum" 5))
+     ('(integer * 5) '() '("maximum" 5))
+     ('(integer 1 *) '() '("minimum" 1))
+     ('(integer * *) '() '())
+     ('integer '() '())
+     ;; :minimum / :maximum narrow the type; the wider one is not emitted
+     ('(integer 1 20) '(:minimum 5 :maximum 10) '("minimum" 5 "maximum" 10))
+     ('(integer 1 20) '(:minimum 0 :maximum 30) '("minimum" 1 "maximum" 20))
+     ('(integer (0) (9)) '(:minimum 0 :maximum 9) '("exclusiveMinimum" 0 "exclusiveMaximum" 9))
+     ('(integer (0)) '(:minimum 1) '("minimum" 1)))
+  (ok (equalp expected (%number-keywords type :options options))))
+
+(deftest emit-type-bounds-draft-04
+  ;; draft-04 has exclusiveMinimum as a flag of minimum
+  (ok (equalp '("minimum" 0 "exclusiveMinimum" t "maximum" 5)
+              (%number-keywords '(integer (0) 5) :draft :draft-04))))
+
+(deftest emitted-bounds-accept-what-parse-accepts
+  (let* ((class (make-schema nil '((n (integer (0) 5)) (m (or null (integer 1 3)) :optional t))))
+         (schema (emit class)))
+    (loop for (n m) in '((0 1) (1 1) (5 3) (6 1) (3 4) (2 0))
+          for object = (%ht "n" n "m" m)
+          for parsed = (handler-case (and (parse class object) t)
+                         (schema-validation-error () nil))
+          do (ok (eq parsed (and (valid-instance-p schema object) t))
+                 (format nil "n ~D, m ~D: ~:[refused~;accepted~] by both" n m parsed)))))
