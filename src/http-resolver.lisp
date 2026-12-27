@@ -92,13 +92,8 @@
     (cond
       ((streamp body)
        (unwind-protect
-            (let ((out (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
-                  (buf (make-array 8192 :element-type '(unsigned-byte 8))))
-              (loop for n = (read-sequence buf body)
-                    while (plusp n)
-                    do (when (> (+ (length out) n) max) (too-big))
-                       (loop for i below n do (vector-push-extend (aref buf i) out)))
-              (coerce out '(simple-array (unsigned-byte 8) (*))))
+            (handler-case (buffer-protocol:read-stream-octets body :max max)
+              (buffer-protocol:buffer-limit-exceeded () (too-big)))
          (close body)))
       ((and (or (stringp body) (typep body '(vector (unsigned-byte 8))))
             (> (length body) max))
