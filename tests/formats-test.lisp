@@ -224,3 +224,15 @@
                                                :resolver (make-http-resolver
                                                           :allow-private-addresses t))
                             1)))))
+
+(deftest http-resolver-asks-ip-global-p
+  ;; #49: IANA's registries through IP-PROTOCOL:IP-GLOBAL-P
+  (let* ((backend (make-instance '%redirect-backend))
+         (http-protocol:*http-backend* backend))
+    (dolist (host '("[2002:5db8:d70e::1]" "192.88.99.1" "192.0.2.1" "[4000::1]" "[3fff::1]"
+                    "[64:ff9b::a9fe:a9fe]" "[64:ff9b:1::1]" "[2001:0:a00:1::1]"))
+      (ok (signals (compile-validator (%json (format nil "{\"$ref\":\"http://~A/x.json\"}" host))
+                                      :resolver (make-http-resolver))
+                   'json-schema-ref-error)
+          host))
+    (ok (null (%requests backend)))))

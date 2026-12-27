@@ -33,38 +33,10 @@
                                 :max-bytes max-bytes :max-redirects max-redirects
                                 :timeout timeout :fallback fallback))
 
-(defparameter +refused-networks+
-  (mapcar #'ip-protocol:parse-network
-          '("0.0.0.0/8" "100.64.0.0/10" "192.0.0.0/24" "198.18.0.0/15" "240.0.0.0/4"
-            "::/96" "100::/64" "2001::/32" "64:ff9b:1::/48" "fec0::/10"))
-  "Special-purpose ranges refused on top of ip-protocol's loopback, private,
-   link-local, unspecified and multicast predicates: this network, shared
-   (CGNAT), IETF protocol, benchmarking, reserved and broadcast; IPv4-compatible,
-   discard, Teredo, local-use NAT64 and site-local IPv6. To be replaced by
-   ip-protocol's IP-GLOBAL-P (egao1980/ip-protocol#9).")
-
 (defun %parse-address (string)
   "STRING as a normalized IP-ADDRESS (IPv4-mapped unmapped), or NIL."
   (handler-case (ip-protocol:normalize-ip (ip-protocol:parse-ip string))
     (ip-protocol:ip-error () nil)))
-
-(defun %embedded-ipv4 (ip)
-  "The IPv4 address inside a NAT64 (64:ff9b::/96) or 6to4 (2002::/16) IP, or NIL."
-  (flet ((v4 (n)
-           (%parse-address (format nil "~D.~D.~D.~D" (ldb (byte 8 24) n) (ldb (byte 8 16) n)
-                                   (ldb (byte 8 8) n) (ldb (byte 8 0) n)))))
-    (when (ip-protocol:ipv6-address-p ip)
-      (let ((n (ip-protocol:ip-integer ip)))
-        (cond ((= (ash n -32) #x0064ff9b0000000000000000) (v4 (ldb (byte 32 0) n)))
-              ((= (ash n -112) #x2002) (v4 (ldb (byte 32 80) n))))))))
-
-(defun %non-global-address-p (ip)
-  (or (ip-protocol:ip-loopback-p ip) (ip-protocol:ip-private-p ip)
-      (ip-protocol:ip-link-local-p ip) (ip-protocol:ip-unspecified-p ip)
-      (ip-protocol:ip-multicast-p ip)
-      (some (lambda (net) (ip-protocol:ip-contains-p net ip)) +refused-networks+)
-      (let ((v4 (%embedded-ipv4 ip)))
-        (and v4 (%non-global-address-p v4)))))
 
 (defun %ends-in-number-p (host)
   "The last label of HOST (one trailing dot dropped) is a number: decimal
@@ -94,12 +66,12 @@
      (let ((bare (string-trim "[]" host)))
        (or (find #\% bare)
            (let ((ip (%parse-address bare)))
-             (or (null ip) (%non-global-address-p ip))))))
+             (not (and ip (ip-protocol:ip-global-p ip)))))))
     ((%ends-in-number-p host)
      (let ((ip (%parse-address host)))
        (or (null ip)
            (not (ip-protocol:ipv4-address-p ip))
-           (%non-global-address-p ip))))
+           (not (ip-protocol:ip-global-p ip)))))
     (t nil)))
 
 (defun %http-uri-allowed-p (resolver uri)
