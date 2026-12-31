@@ -575,6 +575,25 @@ another schema of the document has it (#52)."
   "Keywords PROPERTY-SLOT turns into options of the slot: they check the slot's
    own value, nothing in its items or anyOf (#60).")
 
+(defun %has-type-p (node type)
+  "True when TYPE is among the types NODE names. No type at all is NIL."
+  (and (member type (normalize-type-list (%js-get node "type")) :test #'string-equal)
+       t))
+
+(defun %object-mapped-p (node class)
+  "True when a class checks the properties of NODE, no union: NODE is the schema of a
+   CLASS, or a slot type that NODE-TYPE-SPEC makes a class for (#61)."
+  (or class
+      (and (%has-type-p node "object") (%js-get node "properties"))))
+
+(defun %undescribed-required-p (node)
+  "True when NODE requires a property that is not in its properties: there is no slot
+   to check it (#61)."
+  (let ((props (%js-get node "properties")))
+    (loop for name being the hash-keys of (required-set node)
+            thereis (not (and (hash-table-p props)
+                              (nth-value 1 (gethash name props)))))))
+
 (defun needs-validator-p (node &key deep lookup class)
   "True when NODE (or, with DEEP, any schema under it) uses a keyword
    the CLOS mapping cannot express. LOOKUP (see OBJECT-SCHEMA-P): a $ref counts
@@ -603,9 +622,20 @@ another schema of the document has it (#52)."
                        ((and (member k '("required" "properties" "additionalProperties") :test #'string=)
                              (tagged-node-p n))
                         (%union-checks-p n k v))
-                       ((string= k "additionalProperties") (hash-table-p v))
-                       ((string= k "items") (or (and (vectorp v) (not (stringp v)))
-                                                (walk v :below)))
+                       ((string= k "additionalProperties")
+                        (or (hash-table-p v)
+                            (and (null v) (not (%object-mapped-p n (eq place :class))))))
+                       ((string= k "required")
+                        (or (not (%object-mapped-p n (eq place :class)))
+                            (%undescribed-required-p n)))
+                       ((string= k "items")
+                        (cond ((eq v t) nil)
+                              ((and (hash-table-p v) (%has-type-p n "array"))
+                               (walk v :below))
+                              (t t)))
+                       ((and (string= k "properties")
+                             (not (%object-mapped-p n (eq place :class))))
+                        t)
                        ((member k '("properties" "$defs" "definitions") :test #'string=)
                         (and (or deep (string= k "properties"))
                              (hash-table-p v)

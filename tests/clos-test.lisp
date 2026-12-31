@@ -369,6 +369,50 @@
        (ok (eq :rejected (verdict "HOLDER" "{'n':2}")))
        (ok (eq :rejected (verdict "HOLDER" "{'n':10}")))))))
 
+;;; #61: a keyword is left to the slot or class only where that one checks it.
+
+(defun %check-entries (name draft entry good bad)
+  "ENTRY as a definition and inline accepts the documents GOOD and refuses BAD."
+  (dolist (defs '("$defs" "definitions"))
+    (testing (format nil "~A in ~A" name defs)
+      (flet ((verdicts (doc)
+               (remove-duplicates
+                (%reference-verdicts (%json* entry) (%json* doc) :draft draft :defs defs))))
+        (dolist (doc good)
+          (ok (equal '(:accepted) (verdicts doc)) (format nil "~A accepts ~A" name doc)))
+        (dolist (doc bad)
+          (ok (equal '(:rejected) (verdicts doc)) (format nil "~A refuses ~A" name doc)))))))
+
+(defparameter *container-entries*
+  '(("required" nil "{'type':'object','required':['a']}" ("{'a':1}") ("{}" "{'b':1}"))
+    ("required-undescribed" nil "{'type':'object','properties':{'b':{'type':'integer'}},'required':['a','b']}"
+     ("{'a':1,'b':1}") ("{'b':1}" "{'a':1}"))
+    ("required-untyped" nil "{'required':['a']}" ("{'a':1}") ("{}"))
+    ("properties-untyped" nil "{'properties':{'a':{'type':'integer'}}}" ("{'a':1}" "{}") ("{'a':'x'}"))
+    ("properties-required-untyped" nil "{'properties':{'a':{'type':'integer'}},'required':['a']}"
+     ("{'a':1}") ("{}" "{'a':'x'}"))
+    ("anyOf-required" nil "{'anyOf':[{'required':['a']},{'required':['b']}]}" ("{'a':1}" "{'b':1}") ("{}"))
+    ("closed" nil "{'type':'object','additionalProperties':false}" ("{}") ("{'a':1}"))
+    ("closed-untyped" nil "{'additionalProperties':false}" ("{}") ("{'a':1}"))
+    ("items-untyped" nil "{'items':{'type':'integer'}}" ("[1]" "[]" "'x'") ("['x']"))
+    ("items-false" nil "{'type':'array','items':false}" ("[]") ("[1]" "3"))
+    ("items-true" nil "{'type':'array','items':true}" ("[]" "[1]") ("3"))
+    ("items-of-required" nil "{'type':'array','items':{'type':'object','required':['a']}}"
+     ("[{'a':1}]") ("[{}]"))))
+
+(deftest-parametrize container-keywords
+    ((name draft entry good bad) :ids (mapcar #'first *container-entries*)
+     :rows *container-entries*)
+  (%check-entries name draft entry good bad))
+
+(deftest root-required-without-properties
+  (%call-with-package
+   (lambda (package)
+     (let ((class (compile-schema (%json* "{'type':'object','required':['x']}")
+                                  :name "doc" :package package)))
+       (ok (eq :accepted (%verdict class (%json* "{'x':1}"))))
+       (ok (eq :rejected (%verdict class (%json* "{}"))))))))
+
 (deftest union-variant-through-an-alias
   (%call-with-package
    (lambda (package)
