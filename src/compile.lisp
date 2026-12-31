@@ -122,6 +122,8 @@ COMMON-LISP, or none"
   (multiple-value-bind (ap present) (gethash "additionalProperties" node)
     (cond
       ((not present) :allow)
+      ;; patternProperties allows some of them: the validator tells which (#61)
+      ((nth-value 1 (gethash "patternProperties" node)) :allow)
       ((eq ap nil) :forbid)
       ((eq ap t) :allow)
       (t :allow))))
@@ -665,6 +667,8 @@ another schema of the document has it (#52)."
                        ((string= k "additionalProperties")
                         (or (hash-table-p v)
                             (and (null v) (not (%object-mapped-p n (eq place :class))))))
+                       ((string= k "type") ; a class parses objects
+                        (and (eq place :class) (not (%has-type-p n "object"))))
                        ((string= k "required")
                         (or (not (%object-mapped-p n (eq place :class)))
                             (%undescribed-required-p n)))
@@ -693,6 +697,7 @@ another schema of the document has it (#52)."
                           (:below t)
                           (:slot (not (%slot-option-p k n)))))
                        ((member k +clos-mapped-keywords+ :test #'string=) nil)
+                       ((member k '("$dynamicRef" "$recursiveRef") :test #'string=) t)
                        ((uiop:string-prefix-p "$" k) nil)
                        ((or (uiop:string-prefix-p "x-" k) (string= k "nullable")) nil)
                        (t t))))))
