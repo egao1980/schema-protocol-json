@@ -219,7 +219,19 @@
      ("1" "[1,[2,[]]]") ("'x'" "[1,['x']]"))
     ("draft-07" :draft-07 "{'type':'array','items':[{'type':'integer'}]}" ("[1,'x']") ("['x']"))
     ("object" nil "{'type':'object','properties':{'v':{'type':'integer'}},'required':['v'],'minProperties':1}"
-     ("{'v':1}") ("{}" "{'v':'x'}"))))
+     ("{'v':1}") ("{}" "{'v':'x'}"))
+    ;; #60: a slot has the options of its own value, not of what is in items / anyOf
+    ("items-length" nil "{'type':'array','items':{'type':'string','minLength':2,'maxLength':3}}"
+     ("[]" "['ab','abc']") ("['a']" "['ab','abcd']"))
+    ("items-pattern" nil "{'type':'array','items':{'type':'string','pattern':'^a'}}" ("['ab']") ("['b']"))
+    ("items-bounds" nil "{'type':'array','items':{'type':'number','minimum':1,'maximum':5}}"
+     ("[1,2.5,5]") ("[0.5]" "[5.5]"))
+    ("items-items" nil "{'type':'array','items':{'type':'array','items':{'type':'integer'},'minItems':1,'maxItems':2}}"
+     ("[]" "[[1],[1,2]]") ("[[]]" "[[1,2,3]]"))
+    ("items-of-objects" nil "{'type':'array','items':{'type':'object','properties':{'v':{'type':'array','items':{'type':'string','minLength':2}}}}}"
+     ("[{'v':['ab']}]") ("[{'v':['a']}]"))
+    ("anyOf-length" nil "{'anyOf':[{'type':'string','minLength':3},{'type':'integer','minimum':3}]}"
+     ("'abc'" "3") ("'a'" "1"))))
 
 (deftest-parametrize reference-to-a-definition
     ((name draft entry good bad) :ids (mapcar #'first *value-entries*)

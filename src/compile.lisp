@@ -495,6 +495,11 @@ another schema of the document has it (#52)."
     "items" "format" "readOnly" "writeOnly" "examples" "deprecated")
   "Keywords COMPILE-SCHEMA turns into schema-class slots and types.")
 
+(defparameter +slot-option-keywords+
+  '("minLength" "maxLength" "minItems" "maxItems" "minimum" "maximum" "pattern")
+  "Keywords PROPERTY-SLOT turns into options of the slot: they check the slot's
+   own value, nothing in its items or anyOf (#60).")
+
 (defun needs-validator-p (node &key deep lookup)
   "True when NODE (or, with DEEP, any schema under it) uses a keyword
    the CLOS mapping cannot express. LOOKUP (see OBJECT-SCHEMA-P): a $ref counts
@@ -506,7 +511,7 @@ another schema of the document has it (#52)."
                      (target (or (not (%plain-ref n))
                                  (not (object-schema-p target lookup))))
                      (t (and (%root-ref-p ref) (not (%plain-ref n)))))))
-           (walk (n)
+           (walk (n &optional below) ; BELOW: N is in the items or anyOf of a slot
              (when (hash-table-p n)
                (loop for k being the hash-keys of n using (hash-value v)
                      thereis
@@ -515,14 +520,15 @@ another schema of the document has it (#52)."
                        ((string= k "oneOf") (not (hash-table-p (gethash "discriminator" n))))
                        ((string= k "additionalProperties") (hash-table-p v))
                        ((string= k "items") (or (and (vectorp v) (not (stringp v)))
-                                                (walk v)))
+                                                (walk v t)))
                        ((member k '("properties" "$defs" "definitions") :test #'string=)
                         (and (or deep (string= k "properties"))
                              (hash-table-p v)
                              (loop for sub being the hash-values of v
                                    thereis (walk sub))))
                        ((string= k "anyOf")
-                        (and (vectorp v) (some #'walk v)))
+                        (and (vectorp v) (some (lambda (sub) (walk sub t)) v)))
+                       ((and below (member k +slot-option-keywords+ :test #'string=)) t)
                        ((member k +clos-mapped-keywords+ :test #'string=) nil)
                        ((uiop:string-prefix-p "$" k) nil)
                        ((or (uiop:string-prefix-p "x-" k) (string= k "nullable")) nil)
