@@ -298,9 +298,12 @@ another schema of the document has it (#52)."
   (let ((class (%fill-class-1 ctx name node :supers supers)))
     (when (and class (hash-table-p node))
       (setf (gethash class *class-sources*) node))
-    (when (and class (needs-validator-p node) (compile-ctx-validator ctx))
-      (setf (gethash class *class-validators*)
-            (validator-for-node (compile-ctx-validator ctx) node)))
+    (when class
+      (if (and (needs-validator-p node) (compile-ctx-validator ctx))
+          (setf (gethash class *class-validators*)
+                (validator-for-node (compile-ctx-validator ctx) node))
+          ;; the class may be an earlier definition's, redefined
+          (remhash class *class-validators*)))
     class))
 
 (defun %fill-class-1 (ctx name node &key supers)
@@ -346,7 +349,7 @@ another schema of the document has it (#52)."
                                 :root-name (%name-symbol name (make-compile-ctx :package package))
                                 :root-node table
                                 :validator (and (needs-validator-p table :deep t)
-                                                (compile-validator table :draft draft)))))
+                                                (%document-validator table draft)))))
     (register-defs ctx table)
     ;; refuse a clash before any class changes
     (%claim-class ctx (compile-ctx-root-name ctx) table)
@@ -404,17 +407,32 @@ another schema of the document has it (#52)."
                        (t t))))))
     (walk node)))
 
+(defun %document-validator (table draft)
+  "The validator of the document TABLE, compiled from TABLE itself, not a copy:
+   VALIDATOR-FOR-NODE finds the schemas in it by identity (#55)."
+  (let* ((validator (compile-validator (make-instance 'json-schema-document :table table)
+                                       :draft draft))
+         (registry (session-registry (validator-session validator)))
+         (resource (cnode-resource (validator-root validator))))
+    ;; $defs is no keyword before 2019-09, but COMPILE-SCHEMA reads it in every
+    ;; draft: the pointer lookup indexes what the dialect left out
+    (dolist (key '("$defs" "definitions") validator)
+      (let ((defs (%js-get table key)))
+        (when (hash-table-p defs)
+          (loop for name being the hash-keys of defs
+                do (pointer-lookup registry resource (pointer-string (list key name)))))))))
+
 (defun validator-for-node (validator node)
   "A validator for NODE inside VALIDATOR's document (shares its compile session)."
   (let* ((session (validator-session validator))
-         (info (registry-info (session-registry session) node)))
-    (if (null info)
-        validator
-        (%make-validator :root (compile-node session node info)
-                         :document node
-                         :draft (validator-draft validator)
-                         :session session
-                         :max-depth (validator-max-depth validator)))))
+         (info (or (registry-info (session-registry session) node)
+                   (error 'json-schema-error
+                          :message "a compiled class's schema is not part of its document"))))
+    (%make-validator :root (compile-node session node info)
+                     :document node
+                     :draft (validator-draft validator)
+                     :session session
+                     :max-depth (validator-max-depth validator))))
 
 (defmethod schema-protocol:validate-object :after ((object schema-object))
   (let ((validator (gethash (class-of object) *class-validators*)))

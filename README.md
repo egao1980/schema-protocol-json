@@ -4,7 +4,7 @@ JSON Schema for [`schema-protocol`](https://github.com/egao1980/schema-protocol)
 
 | System | Role | OCI |
 |--------|------|-----|
-| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.8.3** |
+| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.8.4** |
 | `schema-protocol-json/formats` | Built-in `format` checkers on stack libraries | same package |
 | `schema-protocol-json/http` | Opt-in `http-resolver` for remote `$ref` (http-protocol) | same package |
 
@@ -171,7 +171,7 @@ Compile (0.4.0):
 - local `$ref` (`#/$defs/…`, `#/definitions/…`) become nested classes.
 - Class names come from `title`, definition keys and property names, in `*generated-package*` unless you pass `:package`. A name another schema already compiled to a different definition signals `json-schema-class-clash` (0.6.0); compiling the same schema again, or one with the same root `$id`, redefines quietly.
 - `pattern` becomes a `:pattern` predicate using the ECMA-262 translation; emit writes the source back.
-- Keywords a schema-class cannot express (`oneOf` without a discriminator, `not`, `allOf`, `if`/`then`/`else`, `multipleOf`, `uniqueItems`, `patternProperties`, schema-valued `additionalProperties`, tuple `items`, …) are checked by the validator. `parse` runs it from a `validate-object :after` method on the dumped object and signals `json-schema-validation-error` (a `schema-validation-error`). So `oneOf` means exactly one, even though the slot type is `(or …)`.
+- Keywords a schema-class cannot express (`oneOf` without a discriminator, `not`, `allOf`, `if`/`then`/`else`, `multipleOf`, `uniqueItems`, `patternProperties`, schema-valued `additionalProperties`, tuple `items`, …) are checked by the validator. `parse` runs it from a `validate-object :after` method on the dumped object and signals `json-schema-validation-error` (a `schema-validation-error`). So `oneOf` means exactly one, even though the slot type is `(or …)`. A class made from a `$defs` / `definitions` entry, or from an inline object, is checked by the validator of its own schema, parsed directly or as a slot value (0.8.4).
 - `emit` of a compiled class writes those keywords back (0.5.1): a property the slot type cannot express is copied from the source schema, and so are class-level keywords (`allOf`, `not`, `patternProperties`, …). Local `$ref`s in the copy point at the emitted `$defs` / `definitions`. The emitted schema accepts the same documents as the source. Copied keywords keep the source draft's spelling: emit to another draft does not translate them (e.g. tuple `items` vs `prefixItems`).
 
 Bounds (0.7.2): `(n (integer 1 20))` emits `minimum` / `maximum`, and `(integer (0) 5)` `exclusiveMinimum` (a flag beside `minimum` in draft-04). With `:minimum` / `:maximum` on the slot, the tighter bound of the two is written. A ratio becomes a double.
