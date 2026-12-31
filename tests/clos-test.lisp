@@ -123,7 +123,16 @@
     ("unevaluatedProperties" nil "{'type':'object','properties':{'a':{'type':'integer'}},'unevaluatedProperties':false}"
      "{'a':1}" "{'a':1,'b':2}")
     ("unevaluatedItems" nil "{'type':'object','properties':{'v':{'type':'array','prefixItems':[{'type':'integer'}],'unevaluatedItems':false}}}"
-     "{'v':[1]}" "{'v':[1,2]}")))
+     "{'v':[1]}" "{'v':[1,2]}")
+    ;; #60: a class has no slot type for its own anyOf
+    ("anyOf" nil "{'anyOf':[{'type':'object','properties':{'a':{'type':'integer'}},'required':['a']},{'type':'object','properties':{'b':{'type':'integer'}},'required':['b']}]}"
+     "{'b':1}" "{}")
+    ("anyOf-value" nil "{'anyOf':[{'type':'object','properties':{'a':{'type':'integer'}},'required':['a']},{'type':'object','properties':{'b':{'type':'integer'}},'required':['b']}]}"
+     "{'a':1,'b':2}" "{'a':'x'}")
+    ("anyOf-beside-type" nil "{'type':'object','properties':{'a':{'type':'integer'},'b':{'type':'integer'}},'anyOf':[{'required':['a']},{'required':['b']}]}"
+     "{'b':1}" "{}")
+    ("anyOf-beside-properties" nil "{'type':'object','properties':{'a':{'type':'integer'},'b':{'type':'integer'}},'anyOf':[{'required':['a']},{'required':['b']}]}"
+     "{'a':1}" "{'a':1,'b':'x'}")))
 
 (deftest-parametrize definition-class-checks
     ((keyword draft entry good bad) :ids (mapcar #'first *entry-keywords*)
@@ -135,6 +144,19 @@
                  (%entry-verdicts (%json* entry) (%json* doc) :draft draft :id id :defs defs)))
           (ok (equal '(:accepted :accepted :accepted :accepted) (verdicts good)))
           (ok (equal '(:rejected :rejected :rejected :rejected) (verdicts bad))))))))
+
+(deftest root-any-of-objects
+  ;; #60
+  (dolist (entry '("{'anyOf':[{'type':'object','properties':{'a':{'type':'integer'}},'required':['a']},{'type':'object','properties':{'b':{'type':'integer'}},'required':['b']}]}"
+                   "{'type':'object','properties':{'a':{'type':'integer'},'b':{'type':'integer'}},'anyOf':[{'required':['a']},{'required':['b']}]}"
+                   "{'anyOf':[{'$ref':'#/$defs/a'},{'$ref':'#/$defs/b'}],'$defs':{'a':{'type':'object','properties':{'a':{'type':'integer'}},'required':['a']},'b':{'type':'object','properties':{'b':{'type':'integer'}},'required':['b']}}}"))
+    (%call-with-package
+     (lambda (package)
+       (let ((class (compile-schema (%json* entry) :name "doc" :package package)))
+         (ok (eq :accepted (%verdict class (%json* "{'a':1}"))))
+         (ok (eq :accepted (%verdict class (%json* "{'b':1}"))))
+         (ok (eq :rejected (%verdict class (%json* "{}"))))
+         (ok (eq :rejected (%verdict class (%json* "{'a':'x'}")))))))))
 
 (deftest definition-class-without-root-keywords
   ;; the document as openapi-protocol compiles it: definitions, nothing else
@@ -219,7 +241,32 @@
      ("1" "[1,[2,[]]]") ("'x'" "[1,['x']]"))
     ("draft-07" :draft-07 "{'type':'array','items':[{'type':'integer'}]}" ("[1,'x']") ("['x']"))
     ("object" nil "{'type':'object','properties':{'v':{'type':'integer'}},'required':['v'],'minProperties':1}"
-     ("{'v':1}") ("{}" "{'v':'x'}"))))
+     ("{'v':1}") ("{}" "{'v':'x'}"))
+    ;; #60: a slot has the options of its own value, not of what is in items / anyOf
+    ("items-length" nil "{'type':'array','items':{'type':'string','minLength':2,'maxLength':3}}"
+     ("[]" "['ab','abc']") ("['a']" "['ab','abcd']"))
+    ("items-pattern" nil "{'type':'array','items':{'type':'string','pattern':'^a'}}" ("['ab']") ("['b']"))
+    ("items-bounds" nil "{'type':'array','items':{'type':'number','minimum':1,'maximum':5}}"
+     ("[1,2.5,5]") ("[0.5]" "[5.5]"))
+    ("items-items" nil "{'type':'array','items':{'type':'array','items':{'type':'integer'},'minItems':1,'maxItems':2}}"
+     ("[]" "[[1],[1,2]]") ("[[]]" "[[1,2,3]]"))
+    ("items-of-objects" nil "{'type':'array','items':{'type':'object','properties':{'v':{'type':'array','items':{'type':'string','minLength':2}}}}}"
+     ("[{'v':['ab']}]") ("[{'v':['a']}]"))
+    ("anyOf-length" nil "{'anyOf':[{'type':'string','minLength':3},{'type':'integer','minimum':3}]}"
+     ("'abc'" "3") ("'a'" "1"))
+    ("const-false" nil "{'const':false}" ("false") ("true" "0" "null" "'x'" "[]"))
+    ("const-true" nil "{'const':true}" ("true") ("false" "1"))
+    ("const-null" nil "{'const':null}" ("null") ("false" "0"))
+    ("anyOf-const-false" nil "{'anyOf':[{'const':false},{'type':'integer'}]}" ("false" "3") ("true" "null"))
+    ;; schema-protocol#59: 3 is no object, so the second alternative gets its turn
+    ("anyOf-object-or-integer" nil "{'anyOf':[{'type':'object','properties':{'v':{'type':'integer','multipleOf':2}}},{'type':'integer'}]}"
+     ("3" "{'v':2}") ("{'v':3}" "'x'"))
+    ;; schema-protocol#62: {'v':3} fails the validator of the first alternative and
+    ;; matches the second
+    ("anyOf-trial" nil "{'anyOf':[{'type':'object','properties':{'v':{'type':'integer','multipleOf':2}}},{'type':'object','properties':{'v':{'type':'integer'}}}]}"
+     ("{'v':3}" "{'v':2}") ("{'v':'x'}"))
+    ("anyOf-trial-items" nil "{'anyOf':[{'type':'object','properties':{'v':{'type':'array','items':{'type':'string','minLength':2}}}},{'type':'object','properties':{'v':{'type':'array'}}}]}"
+     ("{'v':['a']}" "{'v':['ab']}") ("{'v':'a'}"))))
 
 (deftest-parametrize reference-to-a-definition
     ((name draft entry good bad) :ids (mapcar #'first *value-entries*)
@@ -424,6 +471,18 @@
         (ok (signals (schema-protocol:parse class doc) 'schema-validation-error))
         (ng (valid-instance-p v doc)))
       (ok (valid-instance-p v (%ht "contact" "a@b" "tags" #("a" "b")))))))
+
+(deftest emit-const-false
+  ;; #60: false is NIL in Lisp, and still a value of const
+  (%call-with-package
+   (lambda (package)
+     (let* ((class (compile-schema
+                    (%json* "{'type':'object','properties':{'f':{'const':false},'l':{'type':'array','items':{'const':false}}}}")
+                    :name "doc" :package package))
+            (props (gethash "properties" (normalize-json (emit class :draft :2020-12)))))
+       (ok (equal '(nil t) (multiple-value-list (gethash "const" (gethash "f" props)))))
+       (ok (equal '(nil t) (multiple-value-list
+                            (gethash "const" (gethash "items" (gethash "l" props))))))))))
 
 (deftest emit-compiled-keeps-refs-and-class-keywords
   ;; #19: refs inside copied keywords point at emitted defs; class-level
