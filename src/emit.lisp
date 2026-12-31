@@ -161,13 +161,19 @@
   "Class-level source keywords emit does not copy: document framing,
    definitions (emitted from the classes) and properties (merged per slot).")
 
+(defun %source-class (ref class)
+  "The class compiled from local definition REF of compiled CLASS, or NIL."
+  (let* ((key (and (stringp ref) (%local-def-key ref)))
+         (sym (and key (find-symbol (%sanitize key)
+                                    (symbol-package (class-name class)))))
+         (target (and sym (find-class sym nil))))
+    (and (typep target 'schema-class) target)))
+
 (defun %source-ref (ref class defs)
   "Local definition REF of compiled CLASS → ref into the emitted defs."
-  (let* ((key (%local-def-key ref))
-         (sym (and key (find-symbol (%sanitize key)
-                                    (symbol-package (class-name class))))))
-    (if (and sym (typep (find-class sym nil) 'schema-class))
-        (def-ref (ensure-def sym defs))
+  (let ((target (%source-class ref class)))
+    (if target
+        (def-ref (ensure-def (class-name target) defs))
         ref)))
 
 (defun %source-copy (node class defs &optional (mode :schema))
@@ -198,6 +204,12 @@
      (map 'vector (lambda (x) (%source-copy x class defs mode)) node))
     (t node)))
 
+(defun %source-lookup (class)
+  "$ref in the source of compiled CLASS → the schema its definition's class was made from."
+  (lambda (ref)
+    (let ((target (%source-class ref class)))
+      (and target (values (gethash target *class-sources*))))))
+
 (defun merge-source-keywords (ht node class defs)
   "Write the keywords of source NODE that compiled CLASS checks through its
    validator back into HT, the schema emitted from the class."
@@ -206,7 +218,7 @@
     ;; a property the slot type cannot express is copied whole
     (when (and (hash-table-p props) (hash-table-p source-props))
       (maphash (lambda (k v)
-                 (when (needs-validator-p v)
+                 (when (needs-validator-p v :lookup (%source-lookup class))
                    (setf (gethash (stringify-key k) props)
                          (%source-copy v class defs))))
                source-props))

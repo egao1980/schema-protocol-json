@@ -27,6 +27,7 @@
                 #:schema-class-tag
                 #:schema-error
                 #:find-schema
+                #:remove-schema
                 #:schema-slot
                 #:schema-tag
                 #:schema-variants
