@@ -1,5 +1,5 @@
 (defsystem "schema-protocol-json"
-  :version "0.8.6"
+  :version "0.8.7"
   :description "JSON Schema parse/generate/validate for schema-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"

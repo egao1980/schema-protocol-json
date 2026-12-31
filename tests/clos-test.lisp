@@ -388,6 +388,123 @@
      (ok (signals (schema-protocol:parse (find-symbol "ANIMAL" package) (%json* "{'k':'cat'}"))
                   'schema-protocol:schema-validation-error)))))
 
+;;; #58: the keywords beside a union's oneOf + discriminator are checked for a value
+;;; parsed as the union, and not for a variant parsed on its own.
+
+(defun %pet-union (keywords)
+  "A union of cat and dog by the property k, with KEYWORDS (JSON text) beside it."
+  (let ((union (%json* keywords)))
+    (setf (gethash "discriminator" union) (%ht "propertyName" "k"))
+    union))
+
+(defun %pet-document (defs id document &rest entries)
+  "DOCUMENT with the variants cat and dog and ENTRIES (name schema …) as its
+definitions."
+  (flet ((variant (tag)
+           (%ht "type" "object"
+                "properties" (%ht "k" (%ht "const" tag) "n" (%ht "type" "integer"))
+                "required" (vector "k"))))
+    (setf (gethash defs document)
+          (apply #'%ht "cat" (variant "cat") "dog" (variant "dog") entries))
+    (when id (setf (gethash "$id" document) id))
+    document))
+
+(defun %union-verdicts (keywords doc &key draft id (defs "$defs"))
+  "Verdicts on DOC parsed as the union with KEYWORDS → a list for the union, one for
+its variant cat. The union: a definition, by itself, through a property, an array
+item and an alias; the root, by itself and through a reference; inline in a
+property. The variant: by itself and through a property, beside each of them."
+  (let ((as-union '()) (as-variant '()) (held (%ht "item" doc)))
+    (labels ((ref (name) (%ht "$ref" (format nil "#/~A/~A" defs name)))
+             (holder (property)
+               (%ht "type" "object" "properties" (%ht "item" property)))
+             (pets ()
+               (let ((union (%pet-union keywords)))
+                 (setf (gethash "oneOf" union) (vector (ref "cat") (ref "dog")))
+                 union))
+             (check (document unions)
+               (%call-with-package
+                (lambda (package)
+                  (compile-schema document :name "doc" :package package :draft draft)
+                  (flet ((verdict (name value)
+                           (%verdict (find-class (find-symbol name package)) value)))
+                    (loop for (name value) in unions
+                          do (push (verdict name value) as-union))
+                    (push (verdict "CAT" doc) as-variant)
+                    (push (verdict "CAT-HOLDER" held) as-variant))))))
+      (check (%pet-document defs id (holder (ref "box"))
+                            "box" (pets)
+                            "holder" (holder (ref "box"))
+                            "alias" (ref "box")
+                            "by-alias" (holder (ref "alias"))
+                            "many" (holder (%ht "type" "array" "items" (ref "box")))
+                            "cat-holder" (holder (ref "cat")))
+             `(("BOX" ,doc) ("DOC" ,held) ("HOLDER" ,held) ("ALIAS" ,doc)
+               ("BY-ALIAS" ,held) ("MANY" ,(%ht "item" (vector doc)))))
+      (check (%pet-document defs id (pets)
+                            "holder" (holder (%ht "$ref" "#"))
+                            "cat-holder" (holder (ref "cat")))
+             `(("DOC" ,doc) ("HOLDER" ,held)))
+      (check (%pet-document defs id (%ht "type" "object")
+                            "inline" (holder (pets))
+                            "cat-holder" (holder (ref "cat")))
+             `(("INLINE" ,held))))
+    (list (nreverse as-union) (nreverse as-variant))))
+
+(defparameter *union-keywords*
+  ;; keyword, draft, the keywords beside oneOf, a document they accept, one they reject
+  '(("not" :2020-12 "{'not':{'required':['bad']}}"
+     "{'k':'cat','n':1}" "{'k':'cat','bad':1}")
+    ("not, draft-07" :draft-07 "{'not':{'required':['bad']}}"
+     "{'k':'cat','n':1}" "{'k':'cat','bad':1}")
+    ("required" :2020-12 "{'type':'object','required':['n']}"
+     "{'k':'cat','n':1}" "{'k':'cat'}")
+    ("minProperties" :2020-12 "{'minProperties':2}"
+     "{'k':'cat','n':1}" "{'k':'cat'}")
+    ("allOf" :2020-12 "{'allOf':[{'properties':{'n':{'maximum':5}}}]}"
+     "{'k':'cat','n':5}" "{'k':'cat','n':6}")
+    ("if/then" :2020-12
+     "{'if':{'properties':{'k':{'const':'cat'}}},'then':{'required':['n']}}"
+     "{'k':'cat','n':1}" "{'k':'cat'}")))
+
+(deftest-parametrize union-keywords
+    ((keyword draft keywords good bad) :ids (mapcar #'first *union-keywords*)
+     :rows *union-keywords*)
+  (dolist (defs '("$defs" "definitions"))
+    (dolist (id '(nil "https://example.com/defs58.json"))
+      (testing (format nil "~A in ~A~@[, $id ~A~]" keyword defs id)
+        (flet ((verdicts (doc)
+                 (%union-verdicts keywords (%json* doc) :draft draft :id id :defs defs))
+               (all (n verdict) (make-list n :initial-element verdict)))
+          (ok (equal (list (all 9 :accepted) (all 6 :accepted)) (verdicts good)))
+          (ok (equal (list (all 9 :rejected) (all 6 :accepted)) (verdicts bad))))))))
+
+(deftest union-keywords-of-an-instance
+  (%call-with-package
+   (lambda (package)
+     (let ((union (%pet-union "{'not':{'required':['bad']}}")))
+       (setf (gethash "oneOf" union) (%json* "[{'$ref':'#/$defs/cat'},{'$ref':'#/$defs/dog'}]"))
+       (compile-schema (%pet-document "$defs" nil union) :name "pet" :package package))
+     (let* ((cat (find-class (find-symbol "CAT" package)))
+            (pet (find-class (find-symbol "PET" package)))
+            (bad (schema-protocol:parse cat (%json* "{'k':'cat','bad':1}"))))
+       (ok (schema-protocol:validp cat bad))
+       (ok (signals (schema-protocol:validate pet bad) 'json-schema-validation-error))))))
+
+(deftest variant-of-two-unions
+  (%call-with-package
+   (lambda (package)
+     (compile-schema (%json* "{'type':'object','$defs':{
+  'cat':{'type':'object','properties':{'k':{'const':'cat'}},'required':['k']},
+  'any':{'oneOf':[{'$ref':'#/$defs/cat'}],'discriminator':{'propertyName':'k'}},
+  'good':{'oneOf':[{'$ref':'#/$defs/cat'}],'discriminator':{'propertyName':'k'},
+          'not':{'required':['bad']}}}}")
+                     :name "doc" :package package)
+     (flet ((verdict (name)
+              (%verdict (find-class (find-symbol name package)) (%json* "{'k':'cat','bad':1}"))))
+       (ok (equal '(:accepted :rejected :accepted)
+                  (mapcar #'verdict '("ANY" "GOOD" "CAT"))))))))
+
 (deftest emit-reference-to-a-value-definition
   ;; emit of a class with such references accepts what the source does
   (let* ((src (%json* "{'type':'object','title':'emit57','$defs':{

@@ -271,6 +271,16 @@
        (hash-table-p (%js-get node "discriminator"))
        (or (%js-get node "oneOf") (%js-get node "anyOf"))))
 
+(defun %union-requires-p (node)
+  "True when NODE, a union, requires a property that it does not describe itself:
+there is no slot to check it (#58). The tag is always required."
+  (let ((props (%js-get node "properties"))
+        (tag (%js-get (%js-get node "discriminator") "propertyName")))
+    (loop for name being the hash-keys of (required-set node)
+            thereis (not (or (equal name tag)
+                             (and (hash-table-p props)
+                                  (nth-value 1 (gethash name props))))))))
+
 (defparameter +object-keywords+
   '("properties" "required" "additionalProperties" "patternProperties" "propertyNames"
     "minProperties" "maxProperties" "dependentRequired" "dependentSchemas")
@@ -526,6 +536,7 @@ another schema of the document has it (#52)."
                        ((string= k "$ref") (ref-p n))
                        ((string= k "oneOf") (not (hash-table-p (gethash "discriminator" n))))
                        ((string= k "additionalProperties") (hash-table-p v))
+                       ((and (string= k "required") (tagged-node-p n)) (%union-requires-p n))
                        ((string= k "items") (or (and (vectorp v) (not (stringp v)))
                                                 (walk v :below)))
                        ((member k '("properties" "$defs" "definitions") :test #'string=)
@@ -574,10 +585,21 @@ another schema of the document has it (#52)."
                      :session session
                      :max-depth (validator-max-depth validator))))
 
-(defmethod schema-protocol:validate-object :after ((object schema-object))
-  (let ((validator (gethash (class-of object) *class-validators*)))
+(defun %check-as (class object)
+  "Run the validator of CLASS, if it has one, on OBJECT."
+  (let ((validator (gethash class *class-validators*)))
     (when validator
       (validate-instance validator (wire-json (schema-protocol:dump object))))))
+
+(defmethod schema-protocol:validate-object :after ((object schema-object))
+  (%check-as (class-of object) object))
+
+;; a value parsed as a union is an instance of a variant: the keywords beside the
+;; union's oneOf are in the union's validator (#58)
+(defmethod schema-protocol:validate-object-as :after ((schema schema-class)
+                                                      (object schema-object))
+  (unless (eq schema (class-of object))
+    (%check-as schema object)))
 
 (defun pattern-predicate (pattern)
   "ECMA-262 PATTERN → predicate for a schema-protocol :pattern slot option."
