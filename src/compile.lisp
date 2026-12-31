@@ -242,7 +242,7 @@ COMMON-LISP, or none"
        (let ((lo (%js-get node "minimum"))
              (hi (%js-get node "maximum")))
          (if (or lo hi)
-             `(integer ,(or lo '*) ,(or hi '*))
+             `(integer ,(if lo (ceiling lo) '*) ,(if hi (floor hi) '*))
              'integer)))
       ((or (string= ty "number") (string= ty "real"))
        'number)
@@ -271,6 +271,21 @@ COMMON-LISP, or none"
         do (push n nodes)
         finally (return (nreverse nodes))))
 
+(defun %slot-option-p (key node)
+  "True when KEY of NODE, a slot's schema, can be an option of the slot. An option
+   checks every value it can measure: a length strings, arrays and false (NIL is a
+   list), a bound or pattern the items of an array too. So NODE's types must leave
+   only what the keyword is about; the validator checks any other (#61)."
+  (flet ((types-p (some none)
+           (and (some (lambda (type) (%has-type-p node type)) some)
+                (notany (lambda (type) (%has-type-p node type)) none))))
+    (cond ((member key '("minLength" "maxLength" "pattern") :test #'string=)
+           (types-p '("string") '("array" "boolean")))
+          ((member key '("minItems" "maxItems") :test #'string=)
+           (types-p '("array") '("string" "boolean")))
+          ((member key '("minimum" "maximum") :test #'string=)
+           (types-p '("integer" "number") '("array"))))))
+
 (defun property-slot (prop-name node ctx required-p)
   (let* ((sym (%name-symbol prop-name ctx))
          (spec (let ((*inlining* '())) ; a new class ends the recursion
@@ -286,23 +301,28 @@ COMMON-LISP, or none"
                  :optional ,(not required-p))))
     (labels ((prop (json-key)
                (some (lambda (n) (%js-get n json-key)) nodes))
-             (opt (json-key initarg)
-               (let ((v (prop json-key)))
-                 (when v
-                   (setf slot (append slot (list initarg v)))))))
-      (opt "minLength" :min-length)
-      (opt "maxLength" :max-length)
-      (opt "minItems" :min-length)
-      (opt "maxItems" :max-length)
-      (opt "minimum" :minimum)
-      (opt "maximum" :maximum)
-      (opt "description" :description)
-      (let ((pat (prop "pattern")))
+             (check (json-key)
+               ;; of the schema the slot type is from: what is beside a $ref does
+               ;; not count before 2019-09, and the validator knows
+               (let ((n (first (last nodes))))
+                 (and (%slot-option-p json-key n) (%js-get n json-key))))
+             (add (v initarg)
+               (when v
+                 (setf slot (append slot (list initarg v))))))
+      (add (check "minLength") :min-length)
+      (add (check "maxLength") :max-length)
+      (add (check "minItems") :min-length)
+      (add (check "maxItems") :max-length)
+      (add (check "minimum") :minimum)
+      (add (check "maximum") :maximum)
+      (add (prop "description") :description)
+      (let ((pat (check "pattern")))
         (when (stringp pat)
-          (setf slot (append slot (list :pattern (pattern-predicate pat))))))
+          (add (pattern-predicate pat) :pattern)))
       (let ((fmt (prop "format")))
-        (when (stringp fmt)
-          (setf slot (append slot (list :format (intern (string-upcase fmt) :keyword))))))
+        (when (and (stringp fmt)
+                   (notany (lambda (n) (%has-type-p n "array")) nodes))
+          (add (intern (string-upcase fmt) :keyword) :format)))
       (let ((default (prop "default")))
         (when default
           (setf slot (append slot (list :initform default
@@ -668,9 +688,10 @@ another schema of the document has it (#52)."
                         (and (vectorp v)
                              (or (any-of-p n place)
                                  (some (lambda (sub) (walk sub :below)) v))))
-                       ((and (eq place :below)
-                             (member k +slot-option-keywords+ :test #'string=))
-                        t)
+                       ((member k +slot-option-keywords+ :test #'string=)
+                        (case place
+                          (:below t)
+                          (:slot (not (%slot-option-p k n)))))
                        ((member k +clos-mapped-keywords+ :test #'string=) nil)
                        ((uiop:string-prefix-p "$" k) nil)
                        ((or (uiop:string-prefix-p "x-" k) (string= k "nullable")) nil)

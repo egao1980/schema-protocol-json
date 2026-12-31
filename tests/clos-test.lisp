@@ -207,6 +207,7 @@
        (let ((document (holder (ref "box"))))
          (setf (gethash defs document)
                (%ht "alias2" (ref "alias") "alias" (ref "box")
+                    "int" (%ht "type" "integer" "minimum" 3)
                     "holder" (holder (ref "box"))
                     "by-alias" (holder (ref "alias"))
                     "by-alias2" (holder (ref "alias2"))
@@ -372,12 +373,14 @@
 ;;; #61: a keyword is left to the slot or class only where that one checks it.
 
 (defun %check-entries (name draft entry good bad)
-  "ENTRY as a definition and inline accepts the documents GOOD and refuses BAD."
+  "ENTRY as a definition and inline accepts the documents GOOD and refuses BAD.
+   ~A in ENTRY is the definitions keyword; its int is an integer from 3 up."
   (dolist (defs '("$defs" "definitions"))
     (testing (format nil "~A in ~A" name defs)
       (flet ((verdicts (doc)
                (remove-duplicates
-                (%reference-verdicts (%json* entry) (%json* doc) :draft draft :defs defs))))
+                (%reference-verdicts (%json* (cl-ppcre:regex-replace-all "~A" entry (list defs)))
+                                     (%json* doc) :draft draft :defs defs))))
         (dolist (doc good)
           (ok (equal '(:accepted) (verdicts doc)) (format nil "~A accepts ~A" name doc)))
         (dolist (doc bad)
@@ -456,6 +459,34 @@
          (ok (eq :accepted (%verdict class (%json* doc))) doc))
        (dolist (doc '("{'k':2,'a':'x'}" "{'k':1,'b':'x'}" "{'k':4,'a':'x','b':'x'}"))
          (ok (eq :rejected (%verdict class (%json* doc))) doc))))))
+
+(defparameter *option-entries*
+  ;; a slot option checks strings, arrays and numbers alike, and what is in an array
+  '(("minLength-untyped" nil "{'minLength':2}" ("'ab'" "[1]" "false" "{}") ("'a'"))
+    ("maxLength-untyped" nil "{'maxLength':1}" ("'a'" "[1,2]") ("'ab'"))
+    ("minItems-untyped" nil "{'minItems':2}" ("[1,2]" "'a'" "false") ("[1]"))
+    ("maxItems-untyped" nil "{'maxItems':1}" ("[1]" "'ab'") ("[1,2]"))
+    ("lengths-of-two-types" nil "{'type':['string','array'],'minLength':1,'minItems':2}"
+     ("'a'" "[1,2]") ("''" "[1]"))
+    ("length-or-boolean" nil "{'type':['string','boolean'],'minLength':1}" ("'a'" "false" "true") ("''"))
+    ("nullable-length" nil "{'type':['string','null'],'minLength':1}" ("'a'" "null") ("''"))
+    ("minimum-of-an-array" nil "{'type':'array','items':{'type':'integer'},'minimum':5}" ("[1]") ("5"))
+    ("minimum-or-array" nil "{'type':['integer','array'],'items':{'type':'integer'},'minimum':5}"
+     ("[1]" "5") ("4"))
+    ("minimum-untyped" nil "{'minimum':5}" ("5" "'a'" "[1]") ("4"))
+    ("minimum-beside-anyOf" nil "{'minimum':5,'anyOf':[{'type':'integer'},{'type':'array','items':{'type':'integer'}}]}"
+     ("5" "[1]") ("4" "['x']"))
+    ("pattern-of-an-array" nil "{'type':'array','items':{'type':'string'},'pattern':'^a'}" ("['b']") ("'a'"))
+    ("pattern-untyped" nil "{'pattern':'^a'}" ("'ab'" "['b']" "3") ("'b'"))
+    ("format-of-an-array" nil "{'type':'array','items':{'type':'string'},'format':'email'}" ("['b']") ())
+    ("fractional-bounds" nil "{'type':'integer','minimum':1.5,'maximum':3.5}" ("2" "3") ("1" "4"))
+    ("draft-07-beside-ref" :draft-07 "{'type':'object','properties':{'n':{'$ref':'#/~A/int','minimum':5}}}"
+     ("{'n':3}") ("{'n':1}"))))
+
+(deftest-parametrize slot-options
+    ((name draft entry good bad) :ids (mapcar #'first *option-entries*)
+     :rows *option-entries*)
+  (%check-entries name draft entry good bad))
 
 (deftest union-variant-through-an-alias
   (%call-with-package
