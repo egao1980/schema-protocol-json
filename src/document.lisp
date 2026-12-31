@@ -72,17 +72,27 @@
           (error 'json-schema-error :message "load serdes-protocol to use :format"))
         (funcall fn source :format format))))
 
+(defun %decode-text (text)
+  (handler-case (json-protocol:decode text)
+    (json-protocol:json-error (e)
+      (error 'json-schema-error
+             :message (format nil "a string is read as JSON text, and this is none: ~A" e)))))
+
 (defun table-from-source (source &key format)
-  (let ((source (%maybe-decode source format)))
-    (cond
-      ;; JSON Schema boolean: true accepts all, false rejects all.
-      ((eq source t) t)
-      ((null source) nil)
-      ((hash-table-p source) (stringify-json source))
-      ((typep source 'json-schema-document) (json-schema-table source))
-      ((or (stringp source) (listp source)) (stringify-json source))
-      (t (error 'json-schema-error
-                :message (format nil "cannot read JSON Schema from ~S" (type-of source)))))))
+  "SOURCE → schema: a table with string keys, or a boolean. A string is JSON text
+(with FORMAT, text in that format). What is no schema signals JSON-SCHEMA-ERROR."
+  (let* ((source (cond (format (%maybe-decode source format))
+                       ((stringp source) (%decode-text source))
+                       (t source)))
+         (table (cond
+                  ((typep source 'json-schema-document) (json-schema-table source))
+                  ((or (hash-table-p source) (listp source)) (stringify-json source))
+                  (t source))))
+    ;; JSON Schema boolean: true accepts all, false rejects all.
+    (unless (or (hash-table-p table) (member table '(t nil)))
+      (error 'json-schema-error
+             :message (format nil "cannot read JSON Schema from ~S" (type-of source))))
+    table))
 
 (defclass json-schema-document ()
   ((table :initarg :table :reader json-schema-table)

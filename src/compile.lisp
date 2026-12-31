@@ -471,6 +471,8 @@ another schema of the document has it (#52)."
                                 :owner (if (stringp id) id (gensym "SCHEMA-DOCUMENT"))
                                 :root-name (%name-symbol name (make-compile-ctx :package package))
                                 :root-node table)))
+    (when (and (stringp source) (null table))
+      (error 'json-schema-error :message "the text is false, a schema with no class"))
     (register-defs ctx table)
     (when (needs-validator-p table :deep t :lookup (%ref-lookup ctx) :class t)
       (setf (compile-ctx-validator ctx) (%document-validator table draft)))

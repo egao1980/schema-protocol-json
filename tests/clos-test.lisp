@@ -558,6 +558,33 @@ property. The variant: by itself and through a property, beside each of them."
             ;; and back, so the test can run again in the same image
             (compile-schema (%json a-text)))))))
 
+;;; #65: JSON text is decoded; what is no schema is refused
+
+(deftest compile-schema-from-json-text
+  (%call-with-package
+   (lambda (package)
+     (let ((class (compile-schema (substitute #\" #\' "{'type':'object','required':['n'],
+  'properties':{'n':{'type':'integer','multipleOf':2}}}")
+                                  :name "doc" :package package)))
+       (ok (eq :accepted (%verdict class (%json* "{'n':2}"))))
+       (ok (eq :rejected (%verdict class (%json* "{'n':3}"))))
+       (ok (eq :rejected (%verdict class (%json* "{}"))))))))
+
+(deftest-parametrize source-that-is-no-schema
+    ((what source) :ids '("no JSON" "empty text" "a number" "an array" "a string" "a list")
+     :rows '(("no JSON" "{nope") ("empty text" "") ("a number" "1") ("an array" "[1]")
+             ("a string" "\"object\"") ("a list" (1 2))))
+  (testing what
+    (%call-with-package
+     (lambda (package)
+       (ok (signals (compile-schema source :name "doc" :package package) 'json-schema-error))))
+    (ok (signals (compile-validator source) 'json-schema-error))))
+
+(deftest compile-schema-of-false-text
+  (%call-with-package
+   (lambda (package)
+     (ok (signals (compile-schema "false" :name "doc" :package package) 'json-schema-error)))))
+
 (defun %same-verdicts (source emitted docs)
   "Docs on which SOURCE and EMITTED (JSON Schema tables) disagree."
   (let ((a (compile-validator source))
