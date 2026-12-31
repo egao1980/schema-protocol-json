@@ -123,7 +123,16 @@
     ("unevaluatedProperties" nil "{'type':'object','properties':{'a':{'type':'integer'}},'unevaluatedProperties':false}"
      "{'a':1}" "{'a':1,'b':2}")
     ("unevaluatedItems" nil "{'type':'object','properties':{'v':{'type':'array','prefixItems':[{'type':'integer'}],'unevaluatedItems':false}}}"
-     "{'v':[1]}" "{'v':[1,2]}")))
+     "{'v':[1]}" "{'v':[1,2]}")
+    ;; #60: a class has no slot type for its own anyOf
+    ("anyOf" nil "{'anyOf':[{'type':'object','properties':{'a':{'type':'integer'}},'required':['a']},{'type':'object','properties':{'b':{'type':'integer'}},'required':['b']}]}"
+     "{'b':1}" "{}")
+    ("anyOf-value" nil "{'anyOf':[{'type':'object','properties':{'a':{'type':'integer'}},'required':['a']},{'type':'object','properties':{'b':{'type':'integer'}},'required':['b']}]}"
+     "{'a':1,'b':2}" "{'a':'x'}")
+    ("anyOf-beside-type" nil "{'type':'object','properties':{'a':{'type':'integer'},'b':{'type':'integer'}},'anyOf':[{'required':['a']},{'required':['b']}]}"
+     "{'b':1}" "{}")
+    ("anyOf-beside-properties" nil "{'type':'object','properties':{'a':{'type':'integer'},'b':{'type':'integer'}},'anyOf':[{'required':['a']},{'required':['b']}]}"
+     "{'a':1}" "{'a':1,'b':'x'}")))
 
 (deftest-parametrize definition-class-checks
     ((keyword draft entry good bad) :ids (mapcar #'first *entry-keywords*)
@@ -135,6 +144,19 @@
                  (%entry-verdicts (%json* entry) (%json* doc) :draft draft :id id :defs defs)))
           (ok (equal '(:accepted :accepted :accepted :accepted) (verdicts good)))
           (ok (equal '(:rejected :rejected :rejected :rejected) (verdicts bad))))))))
+
+(deftest root-any-of-objects
+  ;; #60
+  (dolist (entry '("{'anyOf':[{'type':'object','properties':{'a':{'type':'integer'}},'required':['a']},{'type':'object','properties':{'b':{'type':'integer'}},'required':['b']}]}"
+                   "{'type':'object','properties':{'a':{'type':'integer'},'b':{'type':'integer'}},'anyOf':[{'required':['a']},{'required':['b']}]}"
+                   "{'anyOf':[{'$ref':'#/$defs/a'},{'$ref':'#/$defs/b'}],'$defs':{'a':{'type':'object','properties':{'a':{'type':'integer'}},'required':['a']},'b':{'type':'object','properties':{'b':{'type':'integer'}},'required':['b']}}}"))
+    (%call-with-package
+     (lambda (package)
+       (let ((class (compile-schema (%json* entry) :name "doc" :package package)))
+         (ok (eq :accepted (%verdict class (%json* "{'a':1}"))))
+         (ok (eq :accepted (%verdict class (%json* "{'b':1}"))))
+         (ok (eq :rejected (%verdict class (%json* "{}"))))
+         (ok (eq :rejected (%verdict class (%json* "{'a':'x'}")))))))))
 
 (deftest definition-class-without-root-keywords
   ;; the document as openapi-protocol compiles it: definitions, nothing else

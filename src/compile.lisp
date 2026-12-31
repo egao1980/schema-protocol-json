@@ -412,7 +412,7 @@ another schema of the document has it (#52)."
            (when (hash-table-p node)
              (setf (gethash class *class-sources*) node))
            (if (and (compile-ctx-validator ctx)
-                    (needs-validator-p node :lookup (%ref-lookup ctx)))
+                    (needs-validator-p node :lookup (%ref-lookup ctx) :class t))
                (setf (gethash class *class-validators*)
                      (validator-for-node (compile-ctx-validator ctx) node))
                ;; the class may be an earlier definition's, redefined
@@ -462,7 +462,7 @@ another schema of the document has it (#52)."
                                 :root-name (%name-symbol name (make-compile-ctx :package package))
                                 :root-node table)))
     (register-defs ctx table)
-    (when (needs-validator-p table :deep t :lookup (%ref-lookup ctx))
+    (when (needs-validator-p table :deep t :lookup (%ref-lookup ctx) :class t)
       (setf (compile-ctx-validator ctx) (%document-validator table draft)))
     ;; refuse a clash before any class changes
     (%claim-class ctx (compile-ctx-root-name ctx) table)
@@ -500,10 +500,11 @@ another schema of the document has it (#52)."
   "Keywords PROPERTY-SLOT turns into options of the slot: they check the slot's
    own value, nothing in its items or anyOf (#60).")
 
-(defun needs-validator-p (node &key deep lookup)
+(defun needs-validator-p (node &key deep lookup class)
   "True when NODE (or, with DEEP, any schema under it) uses a keyword
    the CLOS mapping cannot express. LOOKUP (see OBJECT-SCHEMA-P): a $ref counts
-   when it is written inline or has keywords beside it."
+   when it is written inline or has keywords beside it. CLASS: NODE is the
+   schema of a class, not of a slot: its own anyOf is no slot type."
   (labels ((ref-p (n)
              (let* ((ref (gethash "$ref" n))
                     (target (and lookup (stringp ref) (funcall lookup ref))))
@@ -511,7 +512,13 @@ another schema of the document has it (#52)."
                      (target (or (not (%plain-ref n))
                                  (not (object-schema-p target lookup))))
                      (t (and (%root-ref-p ref) (not (%plain-ref n)))))))
-           (walk (n &optional below) ; BELOW: N is in the items or anyOf of a slot
+           (any-of-p (n place)
+             ;; mapped as the type of a slot, and only without a type of its own (#60)
+             (and (not (hash-table-p (gethash "discriminator" n)))
+                  (or (eq place :class)
+                      (loop for key in '("type" "properties" "required" "items")
+                              thereis (nth-value 1 (gethash key n))))))
+           (walk (n place) ; :CLASS, :SLOT, or :BELOW, in the items or anyOf of a slot
              (when (hash-table-p n)
                (loop for k being the hash-keys of n using (hash-value v)
                      thereis
@@ -520,20 +527,25 @@ another schema of the document has it (#52)."
                        ((string= k "oneOf") (not (hash-table-p (gethash "discriminator" n))))
                        ((string= k "additionalProperties") (hash-table-p v))
                        ((string= k "items") (or (and (vectorp v) (not (stringp v)))
-                                                (walk v t)))
+                                                (walk v :below)))
                        ((member k '("properties" "$defs" "definitions") :test #'string=)
                         (and (or deep (string= k "properties"))
                              (hash-table-p v)
-                             (loop for sub being the hash-values of v
-                                   thereis (walk sub))))
+                             (loop with place = (if (string= k "properties") :slot :class)
+                                   for sub being the hash-values of v
+                                   thereis (walk sub place))))
                        ((string= k "anyOf")
-                        (and (vectorp v) (some (lambda (sub) (walk sub t)) v)))
-                       ((and below (member k +slot-option-keywords+ :test #'string=)) t)
+                        (and (vectorp v)
+                             (or (any-of-p n place)
+                                 (some (lambda (sub) (walk sub :below)) v))))
+                       ((and (eq place :below)
+                             (member k +slot-option-keywords+ :test #'string=))
+                        t)
                        ((member k +clos-mapped-keywords+ :test #'string=) nil)
                        ((uiop:string-prefix-p "$" k) nil)
                        ((or (uiop:string-prefix-p "x-" k) (string= k "nullable")) nil)
                        (t t))))))
-    (walk node)))
+    (walk node (if class :class :slot))))
 
 (defun %document-validator (table draft)
   "The validator of the document TABLE, compiled from TABLE itself, not a copy:
