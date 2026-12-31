@@ -216,7 +216,7 @@ variant says nothing about it (#64)."
                   (:refs (%source-ref v class defs))
                   (:schema
                    (cond
-                     ((and (equal k "$ref") (stringp v)) (%source-ref v class defs))
+                     ((and (member k '("$ref" "$dynamicRef") :test #'equal) (stringp v)) (%source-ref v class defs))
                      ;; of a discriminator
                      ((and (equal k "mapping") (hash-table-p v)) (%source-copy v class defs :refs))
                      ((member k '("const" "enum" "default" "examples") :test #'equal)
@@ -254,6 +254,9 @@ variant says nothing about it (#64)."
     (unless (or (nth-value 1 (gethash "type" node)) (hash-table-p source-props))
       (remhash "type" ht)
       (remhash "properties" ht)
+      (remhash "additionalProperties" ht))
+    ;; the class's own additionalProperties would leave it nothing to check
+    (when (nth-value 1 (gethash "unevaluatedProperties" node))
       (remhash "additionalProperties" ht))
     (let ((rest (make-hash-table :test #'equal)))
       (maphash (lambda (k v)

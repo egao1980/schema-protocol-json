@@ -207,6 +207,7 @@
        (let ((document (holder (ref "box"))))
          (setf (gethash defs document)
                (%ht "alias2" (ref "alias") "alias" (ref "box")
+                    "int" (%ht "type" "integer" "minimum" 3)
                     "holder" (holder (ref "box"))
                     "by-alias" (holder (ref "alias"))
                     "by-alias2" (holder (ref "alias2"))
@@ -368,6 +369,124 @@
        (ok (eq :accepted (verdict "HOLDER" "{'n':3}")))
        (ok (eq :rejected (verdict "HOLDER" "{'n':2}")))
        (ok (eq :rejected (verdict "HOLDER" "{'n':10}")))))))
+
+;;; #61: a keyword is left to the slot or class only where that one checks it.
+
+(defun %check-entries (name draft entry good bad)
+  "ENTRY as a definition and inline accepts the documents GOOD and refuses BAD.
+   ~A in ENTRY is the definitions keyword; its int is an integer from 3 up."
+  (dolist (defs '("$defs" "definitions"))
+    (testing (format nil "~A in ~A" name defs)
+      (flet ((verdicts (doc)
+               (remove-duplicates
+                (%reference-verdicts (%json* (cl-ppcre:regex-replace-all "~A" entry (list defs)))
+                                     (%json* doc) :draft draft :defs defs))))
+        (dolist (doc good)
+          (ok (equal '(:accepted) (verdicts doc)) (format nil "~A accepts ~A" name doc)))
+        (dolist (doc bad)
+          (ok (equal '(:rejected) (verdicts doc)) (format nil "~A refuses ~A" name doc)))))))
+
+(defparameter *container-entries*
+  '(("required" nil "{'type':'object','required':['a']}" ("{'a':1}") ("{}" "{'b':1}"))
+    ("required-undescribed" nil "{'type':'object','properties':{'b':{'type':'integer'}},'required':['a','b']}"
+     ("{'a':1,'b':1}") ("{'b':1}" "{'a':1}"))
+    ("required-untyped" nil "{'required':['a']}" ("{'a':1}") ("{}"))
+    ("properties-untyped" nil "{'properties':{'a':{'type':'integer'}}}" ("{'a':1}" "{}") ("{'a':'x'}"))
+    ("properties-required-untyped" nil "{'properties':{'a':{'type':'integer'}},'required':['a']}"
+     ("{'a':1}") ("{}" "{'a':'x'}"))
+    ("anyOf-required" nil "{'anyOf':[{'required':['a']},{'required':['b']}]}" ("{'a':1}" "{'b':1}") ("{}"))
+    ("closed" nil "{'type':'object','additionalProperties':false}" ("{}") ("{'a':1}"))
+    ("closed-untyped" nil "{'additionalProperties':false}" ("{}") ("{'a':1}"))
+    ("items-untyped" nil "{'items':{'type':'integer'}}" ("[1]" "[]" "'x'") ("['x']"))
+    ("items-false" nil "{'type':'array','items':false}" ("[]") ("[1]" "3"))
+    ("items-true" nil "{'type':'array','items':true}" ("[]" "[1]") ("3"))
+    ("items-of-required" nil "{'type':'array','items':{'type':'object','required':['a']}}"
+     ("[{'a':1}]") ("[{}]"))))
+
+(deftest-parametrize container-keywords
+    ((name draft entry good bad) :ids (mapcar #'first *container-entries*)
+     :rows *container-entries*)
+  (%check-entries name draft entry good bad))
+
+(deftest root-required-without-properties
+  (%call-with-package
+   (lambda (package)
+     (let ((class (compile-schema (%json* "{'type':'object','required':['x']}")
+                                  :name "doc" :package package)))
+       (ok (eq :accepted (%verdict class (%json* "{'x':1}"))))
+       (ok (eq :rejected (%verdict class (%json* "{}"))))))))
+
+(defparameter *literal-entries*
+  '(("const-string" nil "{'const':'x'}" ("'x'") ("'X'" "null" "[]"))
+    ("enum-string" nil "{'enum':['x','y']}" ("'x'" "'y'") ("'X'" "'z'"))
+    ("enum-false" nil "{'enum':[false]}" ("false") ("true" "null" "'nil'" "0" "[]"))
+    ("enum-names-of-literals" nil "{'enum':['null','t','nil']}" ("'null'" "'t'" "'nil'") ("null" "true" "false"))
+    ("enum-literals" nil "{'enum':['a',null,true]}" ("'a'" "null" "true") ("false" "'null'" "'t'"))
+    ("const-null-name" nil "{'const':null}" ("null") ("'null'"))
+    ("const-false-name" nil "{'const':false}" ("false") ("'nil'"))
+    ("const-true-name" nil "{'const':true}" ("true") ("'t'"))
+    ("const-number" nil "{'const':1}" ("1" "1.0") ("2" "'1'" "true"))
+    ("enum-number" nil "{'enum':[1,2.5]}" ("1" "1.0" "2.5") ("2"))
+    ("const-array" nil "{'const':[1,{'a':2}]}" ("[1,{'a':2}]") ("[1]" "[1,{'a':3}]"))
+    ("const-object" nil "{'const':{'a':1}}" ("{'a':1}") ("{'a':2}" "{}"))
+    ("enum-mixed" nil "{'enum':[[1],{'a':1},'x']}" ("[1]" "{'a':1}" "'x'") ("[2]" "{'a':2}" "'X'"))
+    ("const-of-another-type" nil "{'type':'integer','const':'x'}" () ("'x'" "1"))
+    ("enum-partly-of-the-type" nil "{'type':'string','enum':[1,'a']}" ("'a'") ("1" "'b'"))
+    ("enum-nullable" nil "{'type':['string','null'],'enum':['a',null]}" ("'a'" "null") ("'b'"))
+    ("const-and-enum" nil "{'const':'a','enum':['b','a']}" ("'a'") ("'b'"))
+    ("const-outside-enum" nil "{'const':'a','enum':['b']}" () ("'a'" "'b'"))
+    ("const-beside-anyOf" nil "{'const':'x','anyOf':[{'type':'integer'}]}" () ("'x'" "1"))
+    ("enum-in-items" nil "{'type':'array','items':{'enum':['x',1]}}" ("['x',1]") ("['X']" "[2]"))
+    ("enum-in-anyOf" nil "{'anyOf':[{'enum':[false]},{'enum':[[1]]}]}" ("false" "[1]") ("true" "[]"))
+    ("enum-of-objects" nil "{'type':'object','properties':{'a':{'type':'integer'}},'enum':[{'a':1}]}"
+     ("{'a':1}") ("{'a':2}" "{}"))
+    ("const-of-objects" nil "{'type':'object','const':{'a':1}}" ("{'a':1}") ("{'a':2}" "{}"))))
+
+(deftest-parametrize const-and-enum
+    ((name draft entry good bad) :ids (mapcar #'first *literal-entries*)
+     :rows *literal-entries*)
+  (%check-entries name draft entry good bad))
+
+(deftest union-with-numeric-tags
+  (%call-with-package
+   (lambda (package)
+     (let ((class (compile-schema (%json* "{'oneOf':[
+  {'title':'one','type':'object','properties':{'k':{'const':1},'a':{'type':'string'}},'required':['k','a']},
+  {'title':'two','type':'object','properties':{'k':{'enum':[2,3]},'b':{'type':'string'}},'required':['k','b']}],
+  'discriminator':{'propertyName':'k'}}")
+                                  :name "doc" :package package)))
+       (dolist (doc '("{'k':1,'a':'x'}" "{'k':2,'b':'x'}" "{'k':3,'b':'x'}"))
+         (ok (eq :accepted (%verdict class (%json* doc))) doc))
+       (dolist (doc '("{'k':2,'a':'x'}" "{'k':1,'b':'x'}" "{'k':4,'a':'x','b':'x'}"))
+         (ok (eq :rejected (%verdict class (%json* doc))) doc))))))
+
+(defparameter *option-entries*
+  ;; a slot option checks strings, arrays and numbers alike, and what is in an array
+  '(("minLength-untyped" nil "{'minLength':2}" ("'ab'" "[1]" "false" "{}") ("'a'"))
+    ("maxLength-untyped" nil "{'maxLength':1}" ("'a'" "[1,2]") ("'ab'"))
+    ("minItems-untyped" nil "{'minItems':2}" ("[1,2]" "'a'" "false") ("[1]"))
+    ("maxItems-untyped" nil "{'maxItems':1}" ("[1]" "'ab'") ("[1,2]"))
+    ("lengths-of-two-types" nil "{'type':['string','array'],'minLength':1,'minItems':2}"
+     ("'a'" "[1,2]") ("''" "[1]"))
+    ("length-or-boolean" nil "{'type':['string','boolean'],'minLength':1}" ("'a'" "false" "true") ("''"))
+    ("nullable-length" nil "{'type':['string','null'],'minLength':1}" ("'a'" "null") ("''"))
+    ("minimum-of-an-array" nil "{'type':'array','items':{'type':'integer'},'minimum':5}" ("[1]") ("5"))
+    ("minimum-or-array" nil "{'type':['integer','array'],'items':{'type':'integer'},'minimum':5}"
+     ("[1]" "5") ("4"))
+    ("minimum-untyped" nil "{'minimum':5}" ("5" "'a'" "[1]") ("4"))
+    ("minimum-beside-anyOf" nil "{'minimum':5,'anyOf':[{'type':'integer'},{'type':'array','items':{'type':'integer'}}]}"
+     ("5" "[1]") ("4" "['x']"))
+    ("pattern-of-an-array" nil "{'type':'array','items':{'type':'string'},'pattern':'^a'}" ("['b']") ("'a'"))
+    ("pattern-untyped" nil "{'pattern':'^a'}" ("'ab'" "['b']" "3") ("'b'"))
+    ("format-of-an-array" nil "{'type':'array','items':{'type':'string'},'format':'email'}" ("['b']") ())
+    ("fractional-bounds" nil "{'type':'integer','minimum':1.5,'maximum':3.5}" ("2" "3") ("1" "4"))
+    ("draft-07-beside-ref" :draft-07 "{'type':'object','properties':{'n':{'$ref':'#/~A/int','minimum':5}}}"
+     ("{'n':3}") ("{'n':1}"))))
+
+(deftest-parametrize slot-options
+    ((name draft entry good bad) :ids (mapcar #'first *option-entries*)
+     :rows *option-entries*)
+  (%check-entries name draft entry good bad))
 
 (deftest union-variant-through-an-alias
   (%call-with-package
