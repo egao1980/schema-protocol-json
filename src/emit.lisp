@@ -120,8 +120,28 @@
         (setf (gethash "propertyName" disc) prop)
         (setf (gethash "mapping" disc) mapping)
         (setf (gethash "discriminator" ht) disc))
+      (let ((source (gethash class *class-sources*)))
+        ;; the keywords beside oneOf, which the validator checks (#58, #64)
+        (when source
+          (let ((rest (make-hash-table :test #'equal)))
+            (maphash (lambda (k v)
+                       (unless (member k '("$schema" "$id" "$defs" "definitions" "title"
+                                           "oneOf" "anyOf" "discriminator")
+                                       :test #'equal)
+                         (setf (gethash k rest) v)))
+                     source)
+            (maphash (lambda (k v) (setf (gethash k ht) v))
+                     (%source-copy rest class defs)))))
       (setf (gethash "title" ht) (string-downcase (symbol-name (class-name class))))
       ht)))
+
+(defun %union-slot-p (slot class)
+  "True when compiled CLASS, a variant, has SLOT only from its union: the schema of the
+variant says nothing about it (#64)."
+  (and (gethash class *class-sources*)
+       (notany (lambda (direct)
+                 (eq (slot-definition-name direct) (slot-definition-name slot)))
+               (class-direct-slots class))))
 
 (defun object-json-schema (class defs)
   (finalize-schema class)
@@ -130,7 +150,8 @@
   (let ((props (make-hash-table :test #'equal))
         (required '()))
     (dolist (slot (schema-slots class))
-      (when (and (slot-wire-p slot) (slot-dump-p slot))
+      (when (and (slot-wire-p slot) (slot-dump-p slot)
+                 (not (%union-slot-p slot class)))
         (let ((key (slot-wire-key slot class)))
           (setf (gethash key props)
                 (type-json-schema (slot-definition-type slot) slot defs))
@@ -181,7 +202,8 @@
 
 (defun %source-copy (node class defs &optional (mode :schema))
   "Copy of source schema NODE. MODE :schema rewrites local $refs to the
-   emitted defs; :map is a name → schema table; :data is copied as is."
+   emitted defs; :map is a name → schema table, :refs a name → $ref one; :data is
+   copied as is."
   (cond
     ((hash-table-p node)
      (let ((out (make-hash-table :test #'equal)))
@@ -191,9 +213,12 @@
                 (ecase mode
                   (:data (%source-copy v class defs :data))
                   (:map (%source-copy v class defs :schema))
+                  (:refs (%source-ref v class defs))
                   (:schema
                    (cond
                      ((and (equal k "$ref") (stringp v)) (%source-ref v class defs))
+                     ;; of a discriminator
+                     ((and (equal k "mapping") (hash-table-p v)) (%source-copy v class defs :refs))
                      ((member k '("const" "enum" "default" "examples") :test #'equal)
                       (%source-copy v class defs :data))
                      ((member k '("properties" "patternProperties" "$defs" "definitions"

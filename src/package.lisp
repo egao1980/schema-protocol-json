@@ -11,7 +11,10 @@
   (:use #:cl)
   (:nicknames #:stack-schema-json)
   (:import-from #:closer-mop
+                #:class-direct-slots
+                #:class-direct-superclasses
                 #:ensure-class
+                #:slot-definition-initfunction
                 #:slot-definition-name
                 #:slot-definition-type)
   (:import-from #:schema-protocol

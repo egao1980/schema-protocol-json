@@ -17,13 +17,31 @@
         (string-upcase s)
         "SCHEMA")))
 
+(defun %own-symbol (name string package)
+  "The symbol NAME in PACKAGE for STRING, a name in a schema. One of COMMON-LISP would
+get a reader or a class of the document: JSON-SCHEMA-ERROR, restart CONTINUE shadows
+it in PACKAGE (#66)."
+  (let ((symbol (intern name package)))
+    (cond
+      ((eq (symbol-package symbol) (find-package '#:common-lisp))
+       (cerror "Shadow the symbol in the package." 'json-schema-error
+               :message (format nil "the name ~S (of a property, a definition or the schema) ~
+is the symbol ~A of COMMON-LISP in package ~A; pass as :PACKAGE a package that does not use ~
+COMMON-LISP, or none"
+                                string name (package-name package)))
+       (unintern symbol package)        ; when it is imported
+       (shadow name package)
+       (values (intern name package)))
+      (t symbol))))
+
 (defun %name-symbol (name ctx)
-  (etypecase name
-    (symbol
-     (if (eq (symbol-package name) (compile-ctx-package ctx))
-         name
-         (intern (symbol-name name) (compile-ctx-package ctx))))
-    (string (intern (%sanitize name) (compile-ctx-package ctx)))))
+  (let ((package (compile-ctx-package ctx)))
+    (etypecase name
+      (symbol
+       (if (eq (symbol-package name) package)
+           name
+           (%own-symbol (symbol-name name) (symbol-name name) package)))
+      (string (%own-symbol (%sanitize name) name package)))))
 
 (defun %js-get (table key)
   (and (hash-table-p table) (gethash key table)))
@@ -272,14 +290,53 @@
        (or (%js-get node "oneOf") (%js-get node "anyOf"))))
 
 (defun %union-requires-p (node)
-  "True when NODE, a union, requires a property that it does not describe itself:
-there is no slot to check it (#58). The tag is always required."
-  (let ((props (%js-get node "properties"))
-        (tag (%js-get (%js-get node "discriminator") "propertyName")))
+  "True when NODE, a union, requires a property other than the tag, which every value
+of a union has (#58)."
+  (let ((tag (%js-get (%js-get node "discriminator") "propertyName")))
     (loop for name being the hash-keys of (required-set node)
-            thereis (not (or (equal name tag)
-                             (and (hash-table-p props)
-                                  (nth-value 1 (gethash name props))))))))
+            thereis (not (equal name tag)))))
+
+(defun %union-checks-p (node key value)
+  "True when the validator checks keyword KEY, with VALUE, of NODE, a union: its slots
+are also those of the variants, so they check nothing (#64)."
+  (cond ((string= key "properties")
+         (let ((tag (%js-get (%js-get node "discriminator") "propertyName")))
+           (and (hash-table-p value)
+                (loop for name being the hash-keys of value using (hash-value schema)
+                        thereis (or (not (equal name tag))
+                                    ;; only {"type": "string"}: the variants say it too
+                                    (not (hash-table-p schema))
+                                    (loop for k being the hash-keys of schema
+                                            thereis (not (member k '("type" "title" "description")
+                                                                 :test #'equal))))))))
+        ((string= key "additionalProperties") (not (eq value t)))
+        ((string= key "required") (%union-requires-p node))))
+
+(defun %union-slot (slot)
+  "SLOT, from PROPERTY-SLOT, for the class of a union. The variants inherit it, and a
+variant parsed on its own takes any value there, or none: a value of the type is read
+as that type, and the validator of the union checks the rest (#64)."
+  (append (list :type `(or ,(getf slot :type) t) :required nil :optional t)
+          (loop for (key value) on slot by #'cddr
+                unless (member key '(:type :required :optional :min-length :max-length
+                                     :minimum :maximum :pattern :format))
+                  append (list key value))))
+
+(defun %closed-to-p (node base)
+  "True when NODE, a variant, has additionalProperties false and the union BASE a property
+that NODE does not describe: the inherited slot would take it."
+  (let ((props (%js-get node "properties"))
+        (tag (schema-tag base)))
+    (finalize-schema base)
+    (and (eq (extra-policy node) :forbid)
+         (loop for slot in (schema-slots base)
+                 thereis (and (slot-wire-p slot)
+                              (not (eq (slot-definition-name slot) tag))
+                              ;; a default would be dumped, and refused
+                              (not (slot-definition-initfunction slot))
+                              (not (and (hash-table-p props)
+                                        (nth-value 1 (gethash (slot-wire-key slot base)
+                                                              props)))))))))
 
 (defparameter +object-keywords+
   '("properties" "required" "additionalProperties" "patternProperties" "propertyNames"
@@ -351,21 +408,23 @@ another schema of the document has it (#52)."
            (one-of (or (%js-get node "oneOf") (%js-get node "anyOf")))
            (tag-sym (%name-symbol (or prop "type") ctx))
            (props (%js-get node "properties"))
-           (req (required-set node))
            (slots '()))
       (when (hash-table-p props)
         (maphash (lambda (k v)
-                   (push (property-slot k v ctx (gethash (stringify-key k) req))
-                         slots))
+                   (let ((slot (property-slot k v ctx nil)))
+                     (push (if (eq (getf slot :name) tag-sym) slot (%union-slot slot))
+                           slots)))
                  props))
       (unless (find tag-sym slots :key (lambda (s) (getf s :name)))
+        ;; optional: PARSE as the union looks for the tag itself
         (push `(:name ,tag-sym
                 :type t
                 :initargs (,(intern (symbol-name tag-sym) :keyword))
                 :readers (,tag-sym)
                 :writers ((setf ,tag-sym))
                 :key ,(stringify-key (or prop "type"))
-                :required t)
+                :required nil
+                :optional t)
               slots))
       (let ((base (ensure-class sym
                                 :metaclass (find-class 'schema-class)
@@ -422,7 +481,9 @@ another schema of the document has it (#52)."
            (when (hash-table-p node)
              (setf (gethash class *class-sources*) node))
            (if (and (compile-ctx-validator ctx)
-                    (needs-validator-p node :lookup (%ref-lookup ctx) :class t))
+                    (or (needs-validator-p node :lookup (%ref-lookup ctx) :class t)
+                        (some (lambda (base) (%closed-to-p node base))
+                              (class-direct-superclasses class))))
                (setf (gethash class *class-validators*)
                      (validator-for-node (compile-ctx-validator ctx) node))
                ;; the class may be an earlier definition's, redefined
@@ -453,13 +514,15 @@ another schema of the document has it (#52)."
       (find-class sym))))
 
 (defun compile-schema (source &key name (package *generated-package*) draft format)
-  "JSON Schema document → schema-class. NAME defaults to title or a generated symbol.
+  "JSON Schema document → schema-class. SOURCE is a table, plist, alist or JSON text.
+   NAME defaults to title or a generated symbol.
    Keywords a schema-class cannot express (oneOf exactly-one, not, allOf,
    if/then/else, patternProperties, uniqueItems, multipleOf, …) are checked by
    the JSON Schema validator after parse (VALIDATE-OBJECT :after).
    A class another schema already made under the same name signals
    JSON-SCHEMA-CLASS-CLASH (restart CONTINUE redefines it); pass :PACKAGE
-   to keep unrelated documents apart."
+   to keep unrelated documents apart. A name that is a symbol of COMMON-LISP in
+   PACKAGE signals JSON-SCHEMA-ERROR (restart CONTINUE shadows it)."
   (let* ((table (table-from-source source :format format))
          (title (%js-get table "title"))
          (id (or (%js-get table "$id") (%js-get table "id")))
@@ -471,6 +534,8 @@ another schema of the document has it (#52)."
                                 :owner (if (stringp id) id (gensym "SCHEMA-DOCUMENT"))
                                 :root-name (%name-symbol name (make-compile-ctx :package package))
                                 :root-node table)))
+    (when (and (stringp source) (null table))
+      (error 'json-schema-error :message "the text is false, a schema with no class"))
     (register-defs ctx table)
     (when (needs-validator-p table :deep t :lookup (%ref-lookup ctx) :class t)
       (setf (compile-ctx-validator ctx) (%document-validator table draft)))
@@ -535,8 +600,10 @@ another schema of the document has it (#52)."
                      (cond
                        ((string= k "$ref") (ref-p n))
                        ((string= k "oneOf") (not (hash-table-p (gethash "discriminator" n))))
+                       ((and (member k '("required" "properties" "additionalProperties") :test #'string=)
+                             (tagged-node-p n))
+                        (%union-checks-p n k v))
                        ((string= k "additionalProperties") (hash-table-p v))
-                       ((and (string= k "required") (tagged-node-p n)) (%union-requires-p n))
                        ((string= k "items") (or (and (vectorp v) (not (stringp v)))
                                                 (walk v :below)))
                        ((member k '("properties" "$defs" "definitions") :test #'string=)

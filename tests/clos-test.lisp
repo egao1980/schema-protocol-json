@@ -505,6 +505,145 @@ property. The variant: by itself and through a property, beside each of them."
        (ok (equal '(:accepted :rejected :accepted)
                   (mapcar #'verdict '("ANY" "GOOD" "CAT"))))))))
 
+;;; #64: the properties beside a union's oneOf, with their bounds and required, are
+;;; checked for a value parsed as the union, not for a variant parsed on its own.
+
+(defparameter *union-properties*
+  ;; what, draft, the keywords beside oneOf, a document they accept, one they reject
+  '(("required" :2020-12 "{'required':['m'],'properties':{'m':{'type':'integer'}}}"
+     "{'k':'cat','m':1}" "{'k':'cat'}")
+    ("maximum" :2020-12 "{'properties':{'m':{'type':'integer','maximum':5}}}"
+     "{'k':'cat','m':5}" "{'k':'cat','m':9}")
+    ("maximum, draft-07" :draft-07 "{'properties':{'m':{'type':'integer','maximum':5}}}"
+     "{'k':'cat','m':5}" "{'k':'cat','m':9}")
+    ("type" :2020-12 "{'properties':{'m':{'type':'integer'}}}"
+     "{'k':'cat','m':1}" "{'k':'cat','m':'x'}")
+    ("minLength" :2020-12 "{'properties':{'m':{'type':'string','minLength':2}}}"
+     "{'k':'cat','m':'ab'}" "{'k':'cat','m':'a'}")
+    ("pattern" :2020-12 "{'properties':{'m':{'type':'string','pattern':'^a'}}}"
+     "{'k':'cat','m':'ab'}" "{'k':'cat','m':'b'}")
+    ("enum" :2020-12 "{'properties':{'m':{'enum':['a','b']}}}"
+     "{'k':'cat','m':'a'}" "{'k':'cat','m':'c'}")
+    ("maxItems" :2020-12
+     "{'properties':{'m':{'type':'array','items':{'type':'integer'},'maxItems':1}}}"
+     "{'k':'cat','m':[1]}" "{'k':'cat','m':[1,2]}")
+    ("object" :2020-12
+     "{'properties':{'m':{'type':'object','properties':{'a':{'type':'integer'}},'required':['a']}}}"
+     "{'k':'cat','m':{'a':1}}" "{'k':'cat','m':{}}")
+    ("a property of the variant" :2020-12 "{'required':['n'],'properties':{'n':{'maximum':5}}}"
+     "{'k':'cat','n':5}" "{'k':'cat','n':9}")
+    ("additionalProperties" :2020-12
+     "{'properties':{'k':true,'n':true},'additionalProperties':false}"
+     "{'k':'cat','n':1}" "{'k':'cat','m':1}")))
+
+(deftest-parametrize union-properties
+    ((what draft keywords good bad) :ids (mapcar #'first *union-properties*)
+     :rows *union-properties*)
+  (dolist (defs '("$defs" "definitions"))
+    (testing (format nil "~A in ~A" what defs)
+      (flet ((verdicts (doc)
+               (%union-verdicts keywords (%json* doc) :draft draft :defs defs))
+             (all (n verdict) (make-list n :initial-element verdict)))
+        (ok (equal (list (all 9 :accepted) (all 6 :accepted)) (verdicts good)))
+        (ok (equal (list (all 9 :rejected) (all 6 :accepted)) (verdicts bad)))))))
+
+(deftest union-with-additional-properties-false
+  ;; alone, without properties: it takes no property, not even the tag
+  (ok (equal '((:rejected) (:accepted))
+             (mapcar #'remove-duplicates
+                     (%union-verdicts "{'additionalProperties':false}"
+                                      (%json* "{'k':'cat'}"))))))
+
+(defun %call-with-owned-pets (function)
+  "Call FUNCTION with a function from a class name to the class, and the document they
+come from: pet, a union with a property that its variants do not describe, one of them
+closed; part, a union with a variant that does not describe the tag."
+  (%call-with-package
+   (lambda (package)
+     (let ((document (%json* "{'type':'object','properties':{'item':{'$ref':'#/$defs/pet'}},'$defs':{
+  'pet':{'oneOf':[{'$ref':'#/$defs/cat'},{'$ref':'#/$defs/fish'}],
+         'discriminator':{'propertyName':'k'},
+         'required':['owner'],'properties':{'owner':{'$ref':'#/$defs/person'}}},
+  'part':{'oneOf':[{'$ref':'#/$defs/thing'}],'discriminator':{'propertyName':'k'}},
+  'person':{'type':'object','properties':{'name':{'type':'string'}},'required':['name']},
+  'cat':{'type':'object','properties':{'k':{'const':'cat'}},'required':['k']},
+  'fish':{'type':'object','properties':{'k':{'const':'fish'}},'required':['k'],
+          'additionalProperties':false},
+  'thing':{'type':'object','properties':{'n':{'type':'integer'}}}}}")))
+       (compile-schema document :name "doc" :package package)
+       (funcall function
+                (lambda (name) (find-class (find-symbol name package)))
+                document)))))
+
+(deftest union-property-has-a-shared-accessor
+  (%call-with-owned-pets
+   (lambda (class document)
+     (declare (ignore document))
+     (let* ((pet (schema-protocol:parse (funcall class "PET")
+                                        (%json* "{'k':'cat','owner':{'name':'Ada'}}")))
+            (package (symbol-package (class-name (class-of pet))))
+            (owner (funcall (find-symbol "OWNER" package) pet)))
+       (ok (typep pet (funcall class "CAT")))
+       (ok (typep owner (funcall class "PERSON")))
+       (ok (equal "Ada" (funcall (find-symbol "NAME" package) owner)))))))
+
+(deftest variant-on-its-own
+  (%call-with-owned-pets
+   (lambda (class document)
+     (declare (ignore document))
+     (flet ((verdict (name doc) (%verdict (funcall class name) (%json* doc))))
+       (ok (eq :accepted (verdict "CAT" "{'k':'cat','owner':5}")))
+       (ok (eq :accepted (verdict "FISH" "{'k':'fish'}")))
+       (testing "a closed variant does not know the union's property"
+         (ok (eq :rejected (verdict "FISH" "{'k':'fish','owner':{'name':'Ada'}}"))))
+       (testing "nor does a variant need the tag it does not describe"
+         (ok (eq :accepted (verdict "THING" "{'n':1}"))))
+       (testing "the union needs it"
+         (ok (eq :rejected (verdict "PART" "{'n':1}"))))))))
+
+(deftest closed-variant-of-two-unions
+  (%call-with-package
+   (lambda (package)
+     (compile-schema (%json* "{'type':'object','$defs':{
+  'one':{'oneOf':[{'$ref':'#/$defs/fish'}],'discriminator':{'propertyName':'k'},
+         'properties':{'m':{'type':'integer'}}},
+  'two':{'oneOf':[{'$ref':'#/$defs/fish'}],'discriminator':{'propertyName':'k'}},
+  'fish':{'type':'object','properties':{'k':{'const':'fish'}},'additionalProperties':false}}}")
+                     :name "doc" :package package)
+     (flet ((verdict (doc) (%verdict (find-class (find-symbol "FISH" package)) (%json* doc))))
+       (ok (eq :accepted (verdict "{'k':'fish'}")))
+       (ok (eq :rejected (verdict "{'k':'fish','m':1}")))))))
+
+(deftest emit-union-properties
+  (%call-with-owned-pets
+   (lambda (class document)
+     (dolist (draft '(:draft-07 :2020-12))
+       (let ((emitted (normalize-json (emit (funcall class "DOC") :draft draft))))
+         (ok (valid-instance-p (%meta-validator draft) emitted))
+         (ok (null (%same-verdicts
+                    document emitted
+                    (mapcar #'%json*
+                            '("{'item':{'k':'cat','owner':{'name':'Ada'}}}"
+                              "{'item':{'k':'cat','owner':{}}}"
+                              "{'item':{'k':'cat'}}"
+                              "{'item':{'k':'fish','owner':{'name':'Ada'}}}"))))))
+       (let ((cat (normalize-json (emit (funcall class "CAT") :draft draft))))
+         (ok (not (nth-value 1 (gethash "owner" (gethash "properties" cat))))))))))
+
+(deftest emit-inline-union-mapping
+  (%call-with-package
+   (lambda (package)
+     (let* ((class (compile-schema (%json* "{'type':'object','properties':{'pet':{
+  'oneOf':[{'$ref':'#/$defs/Cat'}],
+  'discriminator':{'propertyName':'k','mapping':{'cat':'#/$defs/Cat'}},
+  'properties':{'m':{'type':'integer'}}}},
+  '$defs':{'Cat':{'type':'object','properties':{'k':{'const':'cat'}}}}}")
+                                   :name "doc" :package package))
+            (pet (gethash "pet" (gethash "properties" (emit class :draft :2020-12)))))
+       (ok (equal "#/$defs/cat" (gethash "$ref" (aref (gethash "oneOf" pet) 0))))
+       (ok (equal "#/$defs/cat"
+                  (gethash "cat" (gethash "mapping" (gethash "discriminator" pet)))))))))
+
 (deftest emit-reference-to-a-value-definition
   ;; emit of a class with such references accepts what the source does
   (let* ((src (%json* "{'type':'object','title':'emit57','$defs':{
@@ -557,6 +696,81 @@ property. The variant: by itself and through a property, beside each of them."
           (prog1 (compile-schema b)
             ;; and back, so the test can run again in the same image
             (compile-schema (%json a-text)))))))
+
+;;; #65: JSON text is decoded; what is no schema is refused
+
+(deftest compile-schema-from-json-text
+  (%call-with-package
+   (lambda (package)
+     (let ((class (compile-schema (substitute #\" #\' "{'type':'object','required':['n'],
+  'properties':{'n':{'type':'integer','multipleOf':2}}}")
+                                  :name "doc" :package package)))
+       (ok (eq :accepted (%verdict class (%json* "{'n':2}"))))
+       (ok (eq :rejected (%verdict class (%json* "{'n':3}"))))
+       (ok (eq :rejected (%verdict class (%json* "{}"))))))))
+
+(deftest-parametrize source-that-is-no-schema
+    ((what source) :ids '("no JSON" "empty text" "a number" "an array" "a string" "a list")
+     :rows '(("no JSON" "{nope") ("empty text" "") ("a number" "1") ("an array" "[1]")
+             ("a string" "\"object\"") ("a list" (1 2))))
+  (testing what
+    (%call-with-package
+     (lambda (package)
+       (ok (signals (compile-schema source :name "doc" :package package) 'json-schema-error))))
+    (ok (signals (compile-validator source) 'json-schema-error))))
+
+(deftest compile-schema-of-false-text
+  (%call-with-package
+   (lambda (package)
+     (ok (signals (compile-schema "false" :name "doc" :package package) 'json-schema-error)))))
+
+;;; #66: a name from the document is never a symbol of COMMON-LISP
+
+(defun %call-with-cl-package (function)
+  (%call-with-package
+   (lambda (package)
+     (use-package '#:common-lisp package)
+     (funcall function package))))
+
+(defparameter *cl-names*
+  '(("a function" "LOG" "{'type':'object','properties':{'log':{'type':'integer'}}}")
+    ("a macro" "LOOP" "{'type':'object','properties':{'loop':{'type':'integer'}}}")
+    ("a type" "NUMBER" "{'type':'object','properties':{'number':{'type':'integer'}}}")
+    ("a constant" "T" "{'type':'object','properties':{'t':{'type':'integer'}}}")
+    ("a definition" "LIST" "{'type':'object','$defs':{'list':{'type':'object'}}}")
+    ("a title" "FUNCTION" "{'type':'object','title':'function'}")
+    ("a tag" "CLASS" "{'discriminator':{'propertyName':'class'},'oneOf':[
+  {'title':'a','type':'object','properties':{'class':{'const':'a'}}}]}")))
+
+(deftest-parametrize name-of-a-cl-symbol
+    ((what name text) :ids (mapcar #'first *cl-names*) :rows *cl-names*)
+  (testing what
+    (%call-with-cl-package
+     (lambda (package)
+       (let ((condition (handler-case (compile-schema (%json* text) :package package)
+                          (json-schema-error (c) c))))
+         (ok (typep condition 'json-schema-error))
+         (ok (search (string-downcase name) (princ-to-string condition)))
+         (ok (search ":PACKAGE" (princ-to-string condition))))))
+    (testing "restart continue shadows it"
+      (%call-with-cl-package
+       (lambda (package)
+         (ok (typep (handler-bind ((json-schema-error #'continue))
+                      (compile-schema (%json* text) :package package))
+                    'schema-protocol:schema-class))
+         (ok (eq package (symbol-package (find-symbol name package)))))))
+    (testing "a package that uses nothing"
+      (%call-with-package
+       (lambda (package)
+         (ok (compile-schema (%json* text) :package package)))))))
+
+(deftest cl-package-with-other-names
+  (%call-with-cl-package
+   (lambda (package)
+     (let ((class (compile-schema (%json* "{'type':'object','properties':{'size':{'type':'integer'}}}")
+                                  :name "doc" :package package)))
+       (ok (eql 3 (funcall (find-symbol "SIZE" package)
+                           (schema-protocol:parse class (%json* "{'size':3}")))))))))
 
 (defun %same-verdicts (source emitted docs)
   "Docs on which SOURCE and EMITTED (JSON Schema tables) disagree."
