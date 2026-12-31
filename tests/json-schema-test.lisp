@@ -161,6 +161,44 @@
     (ok (signals (schema-protocol:parse class (%ht "kind" "nope"))
                  'schema-validation-error))))
 
+;; #52
+(deftest compile-union-after-its-variants
+  (let* ((package (make-package (gensym "UNION-ORDER") :use '()))
+         (class (compile-schema
+                 (%ht "$ref" "#/$defs/shape"
+                      "$defs" (%ht "box" (%ht "type" "object"
+                                              "properties" (%ht "kind" (%ht "const" "box")
+                                                                "w" (%ht "type" "number")))
+                                   "shape" (%ht "oneOf" (vector (%ht "$ref" "#/$defs/box"))
+                                                "discriminator" (%ht "propertyName" "kind"))))
+                 :name "DOCUMENT" :package package))
+         (shape (find-class (find-symbol "SHAPE" package))))
+    (declare (ignore class))
+    (ok (string= "BOX" (symbol-name
+                        (class-name
+                         (class-of (schema-protocol:parse shape (%ht "kind" "box" "w" 2)))))))))
+
+(deftest compile-inline-objects-of-one-name
+  (flet ((object (key &rest more)
+           (apply #'%ht "type" "object"
+                  "properties" (%ht key (%ht "type" "integer")) more)))
+    (let* ((package (make-package (gensym "INLINE-NAMES") :use '()))
+           (class (compile-schema
+                   (%ht "type" "object"
+                        "properties"
+                        (%ht "content" (object "x" "required" #("x"))
+                             "a" (%ht "type" "object"
+                                      "properties" (%ht "content" (object "y")))
+                             "b" (%ht "type" "object"
+                                      "properties" (%ht "content" (object "y")))))
+                   :name "DOCUMENT" :package package)))
+      (ok (schema-protocol:parse class (%ht "content" (%ht "x" 1)
+                                            "a" (%ht "content" (%ht "y" 1)))))
+      (ok (signals (schema-protocol:parse class (%ht "content" (%ht "y" 1)))
+                   'schema-validation-error))
+      (ok (find-class (find-symbol "CONTENT-2" package)))
+      (ng (find-symbol "CONTENT-3" package) "equal schemas share a class"))))
+
 (deftest format-registry
   (defschema %reg-js ()
     (name string))
