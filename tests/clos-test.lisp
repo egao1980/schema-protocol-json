@@ -33,6 +33,151 @@
     (ok (signals (schema-protocol:parse class (%ht "n" 10)) 'schema-validation-error))
     (ok (signals (schema-protocol:parse class (%ht "tags" #("a" "a"))) 'schema-validation-error))))
 
+;;; #55: a class made from a $defs / definitions entry has that entry's validator
+
+(defun %json* (text)
+  "TEXT decoded as JSON, with ' written for the double quote."
+  (%json (substitute #\" #\' text)))
+
+(defun %call-with-package (function)
+  (let ((package (make-package (format nil "DEFS55-~D" (random 1000000000)) :use '())))
+    (unwind-protect (funcall function package)
+      (delete-package package))))
+
+(defun %verdict (class doc)
+  "How CLASS parses DOC: :ACCEPTED, or :REJECTED by the JSON Schema validator."
+  (handler-case (progn (schema-protocol:parse class doc) :accepted)
+    (json-schema-validation-error () :rejected)))
+
+(defun %entry-verdicts (entry doc &key draft id (defs "$defs"))
+  "Verdicts on DOC of the class made from the definition ENTRY, of a definition
+   with a property that refers to it, of the root class with such a property, and
+   of a definition with ENTRY inline as a property."
+  (%call-with-package
+   (lambda (package)
+     (flet ((holder (property)
+              (%ht "type" "object" "properties" (%ht "item" property)))
+            (class-named (name)
+              (find-class (find-symbol name package))))
+       (let* ((ref (%ht "$ref" (format nil "#/~A/box" defs)))
+              (document (holder ref)))
+         (setf (gethash defs document)
+               (%ht "box" entry "holder" (holder ref) "inline" (holder entry)))
+         (when id (setf (gethash "$id" document) id))
+         (compile-schema document :name "doc" :package package :draft draft)
+         (let ((held (%ht "item" doc)))
+           (list (%verdict (class-named "BOX") doc)
+                 (%verdict (class-named "HOLDER") held)
+                 (%verdict (class-named "DOC") held)
+                 (%verdict (class-named "INLINE") held))))))))
+
+(defparameter *entry-keywords*
+  ;; keyword, draft, entry, a document it accepts, one it rejects
+  '(("multipleOf" nil "{'type':'object','properties':{'v':{'type':'integer','multipleOf':2}}}"
+     "{'v':4}" "{'v':3}")
+    ("allOf" nil "{'type':'object','properties':{'v':{'type':'integer'}},'allOf':[{'properties':{'v':{'minimum':5}}}]}"
+     "{'v':6}" "{'v':1}")
+    ("oneOf" nil "{'type':'object','properties':{'v':{'oneOf':[{'type':'integer'},{'type':'number','minimum':5}]}}}"
+     "{'v':1}" "{'v':6}")
+    ("not" nil "{'type':'object','properties':{'v':{'type':'integer','not':{'const':3}}}}"
+     "{'v':4}" "{'v':3}")
+    ("if" nil "{'type':'object','properties':{'a':{'type':'integer'},'b':{'type':'integer'}},'if':{'properties':{'a':{'const':1}}},'then':{'required':['b']},'else':{'properties':{'b':{'maximum':5}}}}"
+     "{'a':1,'b':9}" "{'a':1}")
+    ("else" nil "{'type':'object','properties':{'a':{'type':'integer'},'b':{'type':'integer'}},'if':{'properties':{'a':{'const':1}}},'then':{'required':['b']},'else':{'properties':{'b':{'maximum':5}}}}"
+     "{'a':2,'b':4}" "{'a':2,'b':9}")
+    ("uniqueItems" nil "{'type':'object','properties':{'v':{'type':'array','items':{'type':'integer'},'uniqueItems':true}}}"
+     "{'v':[1,2]}" "{'v':[1,1]}")
+    ("patternProperties" nil "{'type':'object','properties':{'v':{'type':'integer'}},'patternProperties':{'^n':{'type':'integer'}}}"
+     "{'v':1,'n1':2}" "{'v':1,'n1':'x'}")
+    ("additionalProperties" nil "{'type':'object','properties':{'v':{'type':'integer'}},'additionalProperties':{'type':'integer'}}"
+     "{'v':1,'w':2}" "{'v':1,'w':'x'}")
+    ("prefixItems" nil "{'type':'object','properties':{'v':{'type':'array','prefixItems':[{'type':'integer'}]}}}"
+     "{'v':[1,'x']}" "{'v':['x']}")
+    ("items-tuple" :draft-07 "{'type':'object','properties':{'v':{'type':'array','items':[{'type':'integer'}],'additionalItems':false}}}"
+     "{'v':[1]}" "{'v':['x']}")
+    ("additionalItems" :draft-07 "{'type':'object','properties':{'v':{'type':'array','items':[{'type':'integer'}],'additionalItems':false}}}"
+     "{'v':[1]}" "{'v':[1,2]}")
+    ("contains" nil "{'type':'object','properties':{'v':{'type':'array','contains':{'const':1}}}}"
+     "{'v':[2,1]}" "{'v':[2]}")
+    ("minContains" nil "{'type':'object','properties':{'v':{'type':'array','contains':{'const':1},'minContains':2}}}"
+     "{'v':[1,1]}" "{'v':[1,2]}")
+    ("maxContains" nil "{'type':'object','properties':{'v':{'type':'array','contains':{'const':1},'maxContains':1}}}"
+     "{'v':[1,2]}" "{'v':[1,1]}")
+    ("exclusiveMinimum" nil "{'type':'object','properties':{'v':{'type':'integer','exclusiveMinimum':3}}}"
+     "{'v':4}" "{'v':3}")
+    ("exclusiveMaximum" nil "{'type':'object','properties':{'v':{'type':'integer','exclusiveMaximum':3}}}"
+     "{'v':2}" "{'v':3}")
+    ("minProperties" nil "{'type':'object','properties':{'a':{'type':'integer'},'b':{'type':'integer'}},'minProperties':2}"
+     "{'a':1,'b':2}" "{'a':1}")
+    ("maxProperties" nil "{'type':'object','properties':{'a':{'type':'integer'},'b':{'type':'integer'}},'maxProperties':1}"
+     "{'a':1}" "{'a':1,'b':2}")
+    ("propertyNames" nil "{'type':'object','properties':{'a':{'type':'integer'}},'propertyNames':{'maxLength':2}}"
+     "{'a':1,'bc':2}" "{'a':1,'bcd':2}")
+    ("dependentRequired" nil "{'type':'object','properties':{'a':{'type':'integer'},'b':{'type':'integer'}},'dependentRequired':{'a':['b']}}"
+     "{'a':1,'b':2}" "{'a':1}")
+    ("dependentSchemas" nil "{'type':'object','properties':{'a':{'type':'integer'},'b':{'type':'integer'}},'dependentSchemas':{'a':{'required':['b']}}}"
+     "{'b':2}" "{'a':1}")
+    ("dependencies" :draft-07 "{'type':'object','properties':{'a':{'type':'integer'},'b':{'type':'integer'}},'dependencies':{'a':['b']}}"
+     "{'a':1,'b':2}" "{'a':1}")
+    ("unevaluatedProperties" nil "{'type':'object','properties':{'a':{'type':'integer'}},'unevaluatedProperties':false}"
+     "{'a':1}" "{'a':1,'b':2}")
+    ("unevaluatedItems" nil "{'type':'object','properties':{'v':{'type':'array','prefixItems':[{'type':'integer'}],'unevaluatedItems':false}}}"
+     "{'v':[1]}" "{'v':[1,2]}")))
+
+(deftest-parametrize definition-class-checks
+    ((keyword draft entry good bad) :ids (mapcar #'first *entry-keywords*)
+     :rows *entry-keywords*)
+  (dolist (defs '("$defs" "definitions"))
+    (dolist (id '(nil "https://example.com/defs55.json"))
+      (testing (format nil "~A in ~A~@[, $id ~A~]" keyword defs id)
+        (flet ((verdicts (doc)
+                 (%entry-verdicts (%json* entry) (%json* doc) :draft draft :id id :defs defs)))
+          (ok (equal '(:accepted :accepted :accepted :accepted) (verdicts good)))
+          (ok (equal '(:rejected :rejected :rejected :rejected) (verdicts bad))))))))
+
+(deftest definition-class-without-root-keywords
+  ;; the document as openapi-protocol compiles it: definitions, nothing else
+  (%call-with-package
+   (lambda (package)
+     (compile-schema (%json* "{'$defs':{'box':{'type':'object','properties':{'v':{'type':'integer','multipleOf':2}}}}}")
+                     :name "doc" :package package)
+     (let ((box (find-class (find-symbol "BOX" package))))
+       (ok (eq :accepted (%verdict box (%json* "{'v':4}"))))
+       (ok (eq :rejected (%verdict box (%json* "{'v':3}"))))))))
+
+(deftest definition-class-of-an-escaped-name
+  ;; $defs under draft-07, which has no such keyword; the key needs escaping in a pointer
+  (%call-with-package
+   (lambda (package)
+     (let ((holder (compile-schema (%json* "{'type':'object','properties':{'item':{'$ref':'#/$defs/a~1b~0c%25'}},
+  '$defs':{'a/b~c%':{'type':'object','properties':{'v':{'type':'integer','multipleOf':2}}}}}")
+                                   :name "doc" :package package :draft :draft-07)))
+       (ok (eq :accepted (%verdict holder (%json* "{'item':{'v':4}}"))))
+       (ok (eq :rejected (%verdict holder (%json* "{'item':{'v':3}}"))))))))
+
+(deftest definition-class-is-not-checked-as-the-document
+  ;; the root's own keywords do not apply to an entry
+  (%call-with-package
+   (lambda (package)
+     (compile-schema (%json* "{'type':'object','properties':{'name':{'type':'string'}},'minProperties':1,'not':{'required':['v']},
+  '$defs':{'box':{'type':'object','properties':{'v':{'type':'integer','multipleOf':2}}}}}")
+                     :name "doc" :package package)
+     (let ((box (find-class (find-symbol "BOX" package))))
+       (ok (eq :accepted (%verdict box (%json* "{'v':4}"))))
+       (ok (eq :accepted (%verdict box (%json* "{}"))))
+       (ok (eq :rejected (%verdict box (%json* "{'v':3}"))))))))
+
+(deftest recompiled-class-drops-its-validator
+  ;; the same document ($id) again without the keyword: the old check is gone
+  (%call-with-package
+   (lambda (package)
+     (flet ((box (extra)
+              (compile-schema (%json* (format nil "{'$id':'https://example.com/again55.json','$defs':{'box':{'type':'object','properties':{'v':{'type':'integer'~A}}}}}" extra))
+                              :name "doc" :package package)
+              (find-class (find-symbol "BOX" package))))
+       (ok (eq :rejected (%verdict (box ",'multipleOf':2") (%json* "{'v':3}"))))
+       (ok (eq :accepted (%verdict (box "") (%json* "{'v':3}"))))))))
+
 (deftest compile-schema-name-clash
   ;; #31: another document's definition of the same name does not redefine the class
   (let* ((a-text "{\"title\":\"clash31-root\",\"type\":\"object\",
