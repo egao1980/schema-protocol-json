@@ -171,7 +171,7 @@
                  (disc (%js-get node "discriminator"))
                  (types (normalize-type-list (%js-get node "type"))))
              (cond
-               (const `(eql ,const))
+               ((nth-value 1 (gethash "const" node)) `(eql ,const)) ; false is NIL
                (enum `(member ,@(coerce enum 'list)))
                ((and (hash-table-p disc) any-of)
                 (let ((n (%nested-name ctx (or name-hint (gentemp "UNION" (compile-ctx-package ctx)))

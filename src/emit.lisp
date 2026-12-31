@@ -79,7 +79,10 @@
       (:hash-table (%js "type" "object"))
       (:member (%js "enum" (map 'vector #'wire-json (type-args spec))))
       (:enum (%js "enum" (map 'vector #'wire-json (enum-members spec))))
-      (:eql (%js "const" (wire-json (second spec))))
+      (:eql (let ((ht (%js)))
+              ;; %JS leaves NIL out, and NIL is false here
+              (setf (gethash "const" ht) (wire-json (second spec)))
+              ht))
       (:satisfies (%js "type" "object"))
       (:lisp (make-hash-table :test #'equal))
       (:or

@@ -231,7 +231,11 @@
     ("items-of-objects" nil "{'type':'array','items':{'type':'object','properties':{'v':{'type':'array','items':{'type':'string','minLength':2}}}}}"
      ("[{'v':['ab']}]") ("[{'v':['a']}]"))
     ("anyOf-length" nil "{'anyOf':[{'type':'string','minLength':3},{'type':'integer','minimum':3}]}"
-     ("'abc'" "3") ("'a'" "1"))))
+     ("'abc'" "3") ("'a'" "1"))
+    ("const-false" nil "{'const':false}" ("false") ("true" "0" "null" "'x'" "[]"))
+    ("const-true" nil "{'const':true}" ("true") ("false" "1"))
+    ("const-null" nil "{'const':null}" ("null") ("false" "0"))
+    ("anyOf-const-false" nil "{'anyOf':[{'const':false},{'type':'integer'}]}" ("false" "3") ("true" "null"))))
 
 (deftest-parametrize reference-to-a-definition
     ((name draft entry good bad) :ids (mapcar #'first *value-entries*)
@@ -436,6 +440,18 @@
         (ok (signals (schema-protocol:parse class doc) 'schema-validation-error))
         (ng (valid-instance-p v doc)))
       (ok (valid-instance-p v (%ht "contact" "a@b" "tags" #("a" "b")))))))
+
+(deftest emit-const-false
+  ;; #60: false is NIL in Lisp, and still a value of const
+  (%call-with-package
+   (lambda (package)
+     (let* ((class (compile-schema
+                    (%json* "{'type':'object','properties':{'f':{'const':false},'l':{'type':'array','items':{'const':false}}}}")
+                    :name "doc" :package package))
+            (props (gethash "properties" (normalize-json (emit class :draft :2020-12)))))
+       (ok (equal '(nil t) (multiple-value-list (gethash "const" (gethash "f" props)))))
+       (ok (equal '(nil t) (multiple-value-list
+                            (gethash "const" (gethash "items" (gethash "l" props))))))))))
 
 (deftest emit-compiled-keeps-refs-and-class-keywords
   ;; #19: refs inside copied keywords point at emitted defs; class-level
