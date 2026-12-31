@@ -17,13 +17,31 @@
         (string-upcase s)
         "SCHEMA")))
 
+(defun %own-symbol (name string package)
+  "The symbol NAME in PACKAGE for STRING, a name in a schema. One of COMMON-LISP would
+get a reader or a class of the document: JSON-SCHEMA-ERROR, restart CONTINUE shadows
+it in PACKAGE (#66)."
+  (let ((symbol (intern name package)))
+    (cond
+      ((eq (symbol-package symbol) (find-package '#:common-lisp))
+       (cerror "Shadow the symbol in the package." 'json-schema-error
+               :message (format nil "the name ~S (of a property, a definition or the schema) ~
+is the symbol ~A of COMMON-LISP in package ~A; pass as :PACKAGE a package that does not use ~
+COMMON-LISP, or none"
+                                string name (package-name package)))
+       (unintern symbol package)        ; when it is imported
+       (shadow name package)
+       (values (intern name package)))
+      (t symbol))))
+
 (defun %name-symbol (name ctx)
-  (etypecase name
-    (symbol
-     (if (eq (symbol-package name) (compile-ctx-package ctx))
-         name
-         (intern (symbol-name name) (compile-ctx-package ctx))))
-    (string (intern (%sanitize name) (compile-ctx-package ctx)))))
+  (let ((package (compile-ctx-package ctx)))
+    (etypecase name
+      (symbol
+       (if (eq (symbol-package name) package)
+           name
+           (%own-symbol (symbol-name name) (symbol-name name) package)))
+      (string (%own-symbol (%sanitize name) name package)))))
 
 (defun %js-get (table key)
   (and (hash-table-p table) (gethash key table)))

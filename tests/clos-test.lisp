@@ -585,6 +585,54 @@ property. The variant: by itself and through a property, beside each of them."
    (lambda (package)
      (ok (signals (compile-schema "false" :name "doc" :package package) 'json-schema-error)))))
 
+;;; #66: a name from the document is never a symbol of COMMON-LISP
+
+(defun %call-with-cl-package (function)
+  (%call-with-package
+   (lambda (package)
+     (use-package '#:common-lisp package)
+     (funcall function package))))
+
+(defparameter *cl-names*
+  '(("a function" "LOG" "{'type':'object','properties':{'log':{'type':'integer'}}}")
+    ("a macro" "LOOP" "{'type':'object','properties':{'loop':{'type':'integer'}}}")
+    ("a type" "NUMBER" "{'type':'object','properties':{'number':{'type':'integer'}}}")
+    ("a constant" "T" "{'type':'object','properties':{'t':{'type':'integer'}}}")
+    ("a definition" "LIST" "{'type':'object','$defs':{'list':{'type':'object'}}}")
+    ("a title" "FUNCTION" "{'type':'object','title':'function'}")
+    ("a tag" "CLASS" "{'discriminator':{'propertyName':'class'},'oneOf':[
+  {'title':'a','type':'object','properties':{'class':{'const':'a'}}}]}")))
+
+(deftest-parametrize name-of-a-cl-symbol
+    ((what name text) :ids (mapcar #'first *cl-names*) :rows *cl-names*)
+  (testing what
+    (%call-with-cl-package
+     (lambda (package)
+       (let ((condition (handler-case (compile-schema (%json* text) :package package)
+                          (json-schema-error (c) c))))
+         (ok (typep condition 'json-schema-error))
+         (ok (search (string-downcase name) (princ-to-string condition)))
+         (ok (search ":PACKAGE" (princ-to-string condition))))))
+    (testing "restart continue shadows it"
+      (%call-with-cl-package
+       (lambda (package)
+         (ok (typep (handler-bind ((json-schema-error #'continue))
+                      (compile-schema (%json* text) :package package))
+                    'schema-protocol:schema-class))
+         (ok (eq package (symbol-package (find-symbol name package)))))))
+    (testing "a package that uses nothing"
+      (%call-with-package
+       (lambda (package)
+         (ok (compile-schema (%json* text) :package package)))))))
+
+(deftest cl-package-with-other-names
+  (%call-with-cl-package
+   (lambda (package)
+     (let ((class (compile-schema (%json* "{'type':'object','properties':{'size':{'type':'integer'}}}")
+                                  :name "doc" :package package)))
+       (ok (eql 3 (funcall (find-symbol "SIZE" package)
+                           (schema-protocol:parse class (%json* "{'size':3}")))))))))
+
 (defun %same-verdicts (source emitted docs)
   "Docs on which SOURCE and EMITTED (JSON Schema tables) disagree."
   (let ((a (compile-validator source))
