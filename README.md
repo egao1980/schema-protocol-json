@@ -4,7 +4,7 @@ JSON Schema for [`schema-protocol`](https://github.com/egao1980/schema-protocol)
 
 | System | Role | OCI |
 |--------|------|-----|
-| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.8.4** |
+| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.8.5** |
 | `schema-protocol-json/formats` | Built-in `format` checkers on stack libraries | same package |
 | `schema-protocol-json/http` | Opt-in `http-resolver` for remote `$ref` (http-protocol) | same package |
 
@@ -168,7 +168,7 @@ Emit defaults to Draft-07; `:draft` picks the dialect (`:draft-04` … `:2020-12
 
 Compile (0.4.0):
 
-- local `$ref` (`#/$defs/…`, `#/definitions/…`) become nested classes.
+- local `$ref` (`#/$defs/…`, `#/definitions/…`) become nested classes when the definition describes objects. A reference to any other definition (an integer, an array, an enum, `["object","null"]`, …) gives the slot the type and options of that definition, as if written inline, and the validator checks it (0.8.5). A definition, or the root, that is only a `$ref` is the class of its target: `(find-class 'alias)` and `(find-class 'target)` are the same class.
 - Class names come from `title`, definition keys and property names, in `*generated-package*` unless you pass `:package`. A name another schema already compiled to a different definition signals `json-schema-class-clash` (0.6.0); compiling the same schema again, or one with the same root `$id`, redefines quietly.
 - `pattern` becomes a `:pattern` predicate using the ECMA-262 translation; emit writes the source back.
 - Keywords a schema-class cannot express (`oneOf` without a discriminator, `not`, `allOf`, `if`/`then`/`else`, `multipleOf`, `uniqueItems`, `patternProperties`, schema-valued `additionalProperties`, tuple `items`, …) are checked by the validator. `parse` runs it from a `validate-object :after` method on the dumped object and signals `json-schema-validation-error` (a `schema-validation-error`). So `oneOf` means exactly one, even though the slot type is `(or …)`. A class made from a `$defs` / `definitions` entry, or from an inline object, is checked by the validator of its own schema, parsed directly or as a slot value (0.8.4).

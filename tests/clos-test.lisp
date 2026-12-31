@@ -45,9 +45,10 @@
       (delete-package package))))
 
 (defun %verdict (class doc)
-  "How CLASS parses DOC: :ACCEPTED, or :REJECTED by the JSON Schema validator."
+  "How CLASS (a class or its name) parses DOC: :ACCEPTED, or :REJECTED by the
+   JSON Schema validator or the slot types."
   (handler-case (progn (schema-protocol:parse class doc) :accepted)
-    (json-schema-validation-error () :rejected)))
+    (schema-protocol:schema-validation-error () :rejected)))
 
 (defun %entry-verdicts (entry doc &key draft id (defs "$defs"))
   "Verdicts on DOC of the class made from the definition ENTRY, of a definition
@@ -166,6 +167,195 @@
        (ok (eq :accepted (%verdict box (%json* "{'v':4}"))))
        (ok (eq :accepted (%verdict box (%json* "{}"))))
        (ok (eq :rejected (%verdict box (%json* "{'v':3}"))))))))
+
+;;; #57: a $ref to an entry that is not an object schema is the entry written
+;;; inline; an entry that is only a $ref is its target.
+
+(defun %reference-verdicts (entry doc &key draft id (defs "$defs"))
+  "Verdicts on DOC as a property that refers to the definition ENTRY, in a
+   definition and in the root; through an alias of ENTRY, and one of the alias; as
+   an array item; and with ENTRY inline as the property."
+  (%call-with-package
+   (lambda (package)
+     (labels ((ref (name) (%ht "$ref" (format nil "#/~A/~A" defs name)))
+              (holder (property)
+                (%ht "type" "object" "properties" (%ht "item" property)))
+              (class-named (name)
+                (find-class (find-symbol name package))))
+       (let ((document (holder (ref "box"))))
+         (setf (gethash defs document)
+               (%ht "alias2" (ref "alias") "alias" (ref "box")
+                    "holder" (holder (ref "box"))
+                    "by-alias" (holder (ref "alias"))
+                    "by-alias2" (holder (ref "alias2"))
+                    "many" (holder (%ht "type" "array" "items" (ref "box")))
+                    "inline" (holder entry)
+                    "box" entry))
+         (when id (setf (gethash "$id" document) id))
+         (compile-schema document :name "doc" :package package :draft draft)
+         (let ((held (%ht "item" doc)))
+           (list (%verdict (class-named "HOLDER") held)
+                 (%verdict (class-named "DOC") held)
+                 (%verdict (class-named "BY-ALIAS") held)
+                 (%verdict (class-named "BY-ALIAS2") held)
+                 (%verdict (class-named "MANY") (%ht "item" (vector doc)))
+                 (%verdict (class-named "INLINE") held))))))))
+
+(defparameter *value-entries*
+  ;; id, draft, entry, documents it accepts, documents it rejects
+  '(("integer" nil "{'type':'integer'}" ("3") ("'x'" "{}"))
+    ("bounds" nil "{'type':'integer','minimum':1,'maximum':5}" ("1" "5") ("0" "6"))
+    ("multipleOf" nil "{'type':'integer','multipleOf':2}" ("4") ("3"))
+    ("string" nil "{'type':'string','minLength':2,'pattern':'^a'}" ("'ab'") ("'a'" "'bb'" "3"))
+    ("enum" nil "{'type':'string','enum':['x','y']}" ("'x'") ("'z'"))
+    ("array" nil "{'type':'array','items':{'type':'integer'},'maxItems':2}" ("[1,2]") ("[1,2,3]" "['x']"))
+    ("array-of-objects" nil "{'type':'array','items':{'type':'object','properties':{'v':{'type':'integer'}},'required':['v']}}"
+     ("[]" "[{'v':1}]") ("[{}]" "[{'v':'x'}]"))
+    ("nullable-object" nil "{'type':['object','null'],'properties':{'v':{'type':'integer'}},'required':['v']}"
+     ("null" "{'v':1}") ("{}" "{'v':'x'}"))
+    ("anyOf" nil "{'anyOf':[{'type':'integer'},{'type':'null'}]}" ("3" "null") ("'x'"))
+    ("not" nil "{'not':{'type':'string'}}" ("3") ("'x'"))
+    ("recursive" nil "{'anyOf':[{'type':'integer'},{'type':'array','items':{'$ref':'#/~A/box'}}]}"
+     ("1" "[1,[2,[]]]") ("'x'" "[1,['x']]"))
+    ("draft-07" :draft-07 "{'type':'array','items':[{'type':'integer'}]}" ("[1,'x']") ("['x']"))
+    ("object" nil "{'type':'object','properties':{'v':{'type':'integer'}},'required':['v'],'minProperties':1}"
+     ("{'v':1}") ("{}" "{'v':'x'}"))))
+
+(deftest-parametrize reference-to-a-definition
+    ((name draft entry good bad) :ids (mapcar #'first *value-entries*)
+     :rows *value-entries*)
+  (dolist (defs '("$defs" "definitions"))
+    (dolist (id '(nil "https://example.com/defs57.json"))
+      (testing (format nil "~A in ~A~@[, $id ~A~]" name defs id)
+        (flet ((verdicts (doc)
+                 (remove-duplicates
+                  (%reference-verdicts (%json* (cl-ppcre:regex-replace-all "~A" entry (list defs))) (%json* doc)
+                                       :draft draft :id id :defs defs))))
+          (dolist (doc good)
+            (ok (equal '(:accepted) (verdicts doc)) (format nil "~A accepts ~A" name doc)))
+          (dolist (doc bad)
+            (ok (equal '(:rejected) (verdicts doc)) (format nil "~A rejects ~A" name doc))))))))
+
+(deftest-parametrize alias-class
+    ((defs) :ids ("defs" "definitions")
+     ("$defs")
+     ("definitions"))
+  ;; an alias, one of an alias and the root as an alias are the target's class
+  (flet ((ref (name) (%ht "$ref" (format nil "#/~A/~A" defs name)))
+         (box () (%json* "{'type':'object','properties':{'v':{'type':'integer','multipleOf':2}},'required':['v']}")))
+    (dolist (entries (list (list "al2" (ref "al") "al" (ref "box") "box" (box))
+                           (list "box" (box) "al" (ref "box") "al2" (ref "al"))))
+      (%call-with-package
+       (lambda (package)
+         (let ((source (ref "al2"))
+               (names '("BOX" "AL" "AL2" "DOC")))
+           (setf (gethash defs source) (apply #'%ht entries))
+           ;; compiled again, an alias must not turn into a class of its own
+           (loop repeat 2
+                 do (compile-schema source :name "doc" :package package)
+                    (dolist (name names)
+                      (let ((symbol (find-symbol name package)))
+                        (ok (eq (find-class (find-symbol "BOX" package)) (find-class symbol))
+                            (format nil "~A is BOX" name))
+                        (ok (eq :accepted (%verdict symbol (%json* "{'v':2}"))))
+                        (ok (eq :rejected (%verdict symbol (%json* "{'v':3}"))))
+                        (ok (eq :rejected (%verdict symbol (%ht)))))))
+           ;; an alias that becomes a schema leaves its old target alone
+           (handler-bind ((json-schema-class-clash #'continue))
+             (compile-schema (%json* "{'type':'object','$defs':{'al':{'type':'object','properties':{'w':{'type':'string'}}}}}")
+                             :name "other" :package package))
+           (ok (eq :accepted (%verdict (find-symbol "AL" package) (%json* "{'w':'x'}"))))
+           (ok (eq :accepted (%verdict (find-symbol "BOX" package) (%json* "{'v':2}"))))
+           (ok (eq :rejected (%verdict (find-symbol "BOX" package) (%json* "{'v':3}"))))))))))
+
+(deftest alias-of-the-root-name
+  ;; {"$ref": "#/definitions/Box"} titled Box, as generators write it
+  (%call-with-package
+   (lambda (package)
+     (let ((class (compile-schema (%json* "{'title':'Box','$ref':'#/$defs/Box',
+  '$defs':{'Box':{'type':'object','properties':{'v':{'type':'integer','multipleOf':2}},'required':['v']}}}")
+                                  :package package)))
+       (ok (eq :accepted (%verdict class (%json* "{'v':2}"))))
+       (ok (eq :rejected (%verdict class (%json* "{'v':3}"))))
+       (ok (eq :rejected (%verdict class (%ht))))))))
+
+(deftest alias-of-the-root
+  (%call-with-package
+   (lambda (package)
+     (let ((class (compile-schema (%json* "{'type':'object','$defs':{'self':{'$ref':'#'}},
+  'properties':{'next':{'$ref':'#/$defs/self'},'n':{'type':'integer'}}}")
+                                  :name "doc" :package package)))
+       (ok (eq class (find-class (find-symbol "SELF" package))))
+       (ok (eq :accepted (%verdict class (%json* "{'next':{'n':1}}"))))
+       (ok (eq :rejected (%verdict class (%json* "{'next':{'n':'x'}}"))))))))
+
+(deftest recursive-array-definition-keeps-its-classes
+  (%call-with-package
+   (lambda (package)
+     (compile-schema (%json* "{'type':'object','properties':{'nodes':{'$ref':'#/$defs/nodes'}},
+  '$defs':{'nodes':{'type':'array','items':{'type':'object','properties':{
+    'kids':{'$ref':'#/$defs/nodes'},'n':{'type':'integer'}}}}}}")
+                     :name "doc" :package package)
+     (let* ((doc (schema-protocol:parse (find-symbol "DOC" package)
+                                        (%json* "{'nodes':[{'n':1,'kids':[{'n':2}]}]}")))
+            (node (elt (%slot doc "NODES") 0)))
+       (ok (eql 1 (%slot node "N")))
+       (ok (eql 2 (%slot (elt (%slot node "KIDS") 0) "N")))))))
+
+(deftest reference-with-keywords-beside-it
+  ;; from 2019-09 on the keywords beside $ref apply too: no plain alias
+  (%call-with-package
+   (lambda (package)
+     (compile-schema (%json* "{'type':'object','$defs':{
+  'box':{'type':'object','properties':{'v':{'type':'integer'}},'required':['v']},
+  'more':{'$ref':'#/$defs/box','required':['w']},
+  'low':{'$ref':'#/$defs/int','maximum':9},
+  'int':{'type':'integer','minimum':3},
+  'holder':{'type':'object','properties':{'n':{'$ref':'#/$defs/low','minimum':1}}}}}")
+                     :name "doc" :package package)
+     (flet ((verdict (name doc) (%verdict (find-symbol name package) (%json* doc))))
+       (ok (eq :accepted (verdict "MORE" "{'v':1,'w':2}")))
+       (ok (eq :rejected (verdict "MORE" "{'v':1}")))
+       (ok (eq :rejected (verdict "MORE" "{'w':1}")))
+       (ok (eq :accepted (verdict "BOX" "{'v':1}")))
+       (ok (eq :accepted (verdict "HOLDER" "{'n':3}")))
+       (ok (eq :rejected (verdict "HOLDER" "{'n':2}")))
+       (ok (eq :rejected (verdict "HOLDER" "{'n':10}")))))))
+
+(deftest union-variant-through-an-alias
+  (%call-with-package
+   (lambda (package)
+     (compile-schema (%json* "{'type':'object','$defs':{
+  'kitty':{'$ref':'#/$defs/cat'},
+  'cat':{'type':'object','properties':{'k':{'const':'cat'},'n':{'type':'integer'}},'required':['k','n']},
+  'dog':{'type':'object','properties':{'k':{'const':'dog'}},'required':['k']},
+  'pet':{'oneOf':[{'$ref':'#/$defs/kitty'},{'$ref':'#/$defs/dog'}],'discriminator':{'propertyName':'k'}},
+  'animal':{'$ref':'#/$defs/pet'},
+  'holder':{'type':'object','properties':{'a':{'$ref':'#/$defs/animal'}}}}}")
+                     :name "doc" :package package)
+     (let ((held (schema-protocol:parse (find-symbol "HOLDER" package) (%json* "{'a':{'k':'cat','n':1}}"))))
+       (ok (typep (%slot held "A") (find-symbol "CAT" package)))
+       (ok (typep (%slot held "A") (find-symbol "PET" package))))
+     (ok (typep (schema-protocol:parse (find-symbol "ANIMAL" package) (%json* "{'k':'dog'}"))
+                (find-symbol "DOG" package)))
+     (ok (signals (schema-protocol:parse (find-symbol "ANIMAL" package) (%json* "{'k':'cat'}"))
+                  'schema-protocol:schema-validation-error)))))
+
+(deftest emit-reference-to-a-value-definition
+  ;; emit of a class with such references accepts what the source does
+  (let* ((src (%json* "{'type':'object','title':'emit57','$defs':{
+  'emit57-even':{'type':'integer','multipleOf':2},
+  'emit57-alias':{'$ref':'#/$defs/emit57-even'},
+  'emit57-list':{'type':'array','items':{'$ref':'#/$defs/emit57-alias'},'maxItems':2}},
+  'properties':{'a':{'$ref':'#/$defs/emit57-even'},'b':{'$ref':'#/$defs/emit57-alias'},
+                'c':{'type':'array','items':{'$ref':'#/$defs/emit57-even'}},'d':{'$ref':'#/$defs/emit57-list'}}}"))
+         (class (compile-schema src))
+         (docs (mapcar #'%json* '("{'a':2}" "{'a':3}" "{'a':'x'}" "{'b':2}" "{'b':3}" "{'c':[2]}" "{'c':[3]}"
+                                  "{'d':[2]}" "{'d':[3]}" "{'d':[2,2,2]}"))))
+    (dolist (draft '(:draft-07 :2020-12))
+      (let ((emitted (normalize-json (emit class :draft draft))))
+        (ok (valid-instance-p (%meta-validator draft) emitted))
+        (ok (null (%same-verdicts src emitted docs)))))))
 
 (deftest recompiled-class-drops-its-validator
   ;; the same document ($id) again without the keyword: the old check is gone

@@ -47,15 +47,47 @@
              (member (first tokens) '("$defs" "definitions") :test #'string=)
              (second tokens))))))
 
-(defun resolve-ref (ref ctx)
-  (cond
-    ((or (string= ref "#") (string= ref "#/"))
-     (compile-ctx-root-name ctx))
-    ((%local-def-key ref)
-     (%name-symbol (%local-def-key ref) ctx))
-    (t (error 'json-schema-ref-error
-              :ref ref
-              :message "compile maps local #/$defs/… and #/definitions/… refs only"))))
+(defun %root-ref-p (ref)
+  (and (member ref '("#" "#/") :test #'equal) t))
+
+(defparameter +reference-annotations+
+  '("$schema" "$id" "id" "$defs" "definitions" "$comment" "title" "description"
+    "default" "examples" "deprecated" "readOnly" "writeOnly" "nullable")
+  "Keywords beside a $ref that check nothing.")
+
+(defun %plain-ref (node)
+  "The $ref of NODE when NODE checks nothing else, else NIL."
+  (let ((ref (%js-get node "$ref")))
+    (and (stringp ref)
+         (loop for key being the hash-keys of node
+               always (or (string= key "$ref")
+                          (member key +reference-annotations+ :test #'string=)
+                          (uiop:string-prefix-p "x-" key)))
+         ref)))
+
+(defun %ref-entry (ref ctx)
+  "The definition REF names → (values node key), or NIL: the root, not local, missing."
+  (let ((key (and (stringp ref) (%local-def-key ref))))
+    (when key
+      (multiple-value-bind (node found) (gethash key (compile-ctx-defs ctx))
+        (and found (values node key))))))
+
+(defun resolve-ref (ref ctx &optional seen)
+  "The class name REF leads to, through definitions that are only a $ref (#57)."
+  (let ((key (%local-def-key ref)))
+    (cond
+      ((%root-ref-p ref)
+       (compile-ctx-root-name ctx))
+      (key
+       (let ((next (%plain-ref (%ref-entry ref ctx))))
+         (if (and next
+                  (or (%root-ref-p next) (%local-def-key next))
+                  (not (member key seen :test #'string=)))
+             (resolve-ref next ctx (cons key seen))
+             (%name-symbol key ctx))))
+      (t (error 'json-schema-ref-error
+                :ref ref
+                :message "compile maps local #/$defs/… and #/definitions/… refs only")))))
 
 (defun normalize-type-list (typ)
   (cond
@@ -100,12 +132,20 @@
     (setf (gethash sym *class-owners*) (cons owner node))))
 
 (defun %ensure-shell (ctx name)
-  (let ((sym (%name-symbol name ctx)))
-    (or (find-class sym nil)
+  (let* ((sym (%name-symbol name ctx))
+         (class (find-class sym nil)))
+    (when (and class (not (eq (class-name class) sym)))
+      ;; an earlier document made SYM another name of CLASS
+      (setf (find-class sym) nil
+            class nil))
+    (or class
         (ensure-class sym
                       :metaclass (find-class 'schema-class)
                       :direct-superclasses (list (find-class 'schema-object))
                       :direct-slots '()))))
+
+(defvar *inlining* '()
+  "Definitions NODE-TYPE-SPEC is writing inline: one inside itself has no finite type.")
 
 (defun node-type-spec (node ctx &key name-hint)
   (cond
@@ -117,7 +157,12 @@
     (t
      (let ((ref (%js-get node "$ref")))
        (if ref
-           (resolve-ref ref ctx)
+           (multiple-value-bind (entry key) (%inline-entry ref ctx)
+             (cond ((null key) (resolve-ref ref ctx))
+                   ;; the validator checks what is below
+                   ((member entry *inlining* :test #'eq) t)
+                   (t (let ((*inlining* (cons entry *inlining*)))
+                        (node-type-spec entry ctx :name-hint key)))))
            (let ((const (%js-get node "const"))
                  (enum (%js-get node "enum"))
                  ;; oneOf maps to (or …); exactly-one is enforced by the
@@ -174,9 +219,20 @@
            'hash-table))
       (t t))))
 
+(defun %slot-nodes (node ctx)
+  "NODE and the definitions its $ref writes inline: a slot has the options of all,
+   the first wins."
+  (loop with nodes = '()
+        for n = node then (values (%inline-entry (%js-get n "$ref") ctx))
+        while (and n (not (member n nodes :test #'eq)))
+        do (push n nodes)
+        finally (return (nreverse nodes))))
+
 (defun property-slot (prop-name node ctx required-p)
   (let* ((sym (%name-symbol prop-name ctx))
-         (spec (node-type-spec node ctx :name-hint (format nil "~A" prop-name)))
+         (spec (let ((*inlining* '())) ; a new class ends the recursion
+                 (node-type-spec node ctx :name-hint (format nil "~A" prop-name))))
+         (nodes (%slot-nodes node ctx))
          (slot `(:name ,sym
                  :type ,spec
                  :initargs (,(intern (symbol-name sym) :keyword))
@@ -185,10 +241,12 @@
                  :key ,(stringify-key prop-name)
                  :required ,required-p
                  :optional ,(not required-p))))
-    (flet ((opt (json-key initarg)
-             (let ((v (%js-get node json-key)))
-               (when v
-                 (setf slot (append slot (list initarg v)))))))
+    (labels ((prop (json-key)
+               (some (lambda (n) (%js-get n json-key)) nodes))
+             (opt (json-key initarg)
+               (let ((v (prop json-key)))
+                 (when v
+                   (setf slot (append slot (list initarg v)))))))
       (opt "minLength" :min-length)
       (opt "maxLength" :max-length)
       (opt "minItems" :min-length)
@@ -196,13 +254,13 @@
       (opt "minimum" :minimum)
       (opt "maximum" :maximum)
       (opt "description" :description)
-      (let ((pat (%js-get node "pattern")))
+      (let ((pat (prop "pattern")))
         (when (stringp pat)
           (setf slot (append slot (list :pattern (pattern-predicate pat))))))
-      (let ((fmt (%js-get node "format")))
+      (let ((fmt (prop "format")))
         (when (stringp fmt)
           (setf slot (append slot (list :format (intern (string-upcase fmt) :keyword))))))
-      (let ((default (%js-get node "default")))
+      (let ((default (prop "default")))
         (when default
           (setf slot (append slot (list :initform default
                                         :initfunction (constantly default)))))))
@@ -212,6 +270,42 @@
   (and (hash-table-p node)
        (hash-table-p (%js-get node "discriminator"))
        (or (%js-get node "oneOf") (%js-get node "anyOf"))))
+
+(defparameter +object-keywords+
+  '("properties" "required" "additionalProperties" "patternProperties" "propertyNames"
+    "minProperties" "maxProperties" "dependentRequired" "dependentSchemas")
+  "Keywords that make a schema without a type one for objects.")
+
+(defun object-schema-p (node lookup &optional seen)
+  "True when NODE, a definition, describes objects: a reference to it is its
+   class. A reference to any other is the schema written inline (#57). LOOKUP
+   maps a $ref to its definition, NIL for one it does not know."
+  (flet ((object-p (n) (object-schema-p n lookup (cons node seen))))
+    (cond
+      ((or (not (hash-table-p node)) (member node seen :test #'eq)) nil)
+      ((tagged-node-p node) t)
+      ((%js-get node "type")
+       (equal (normalize-type-list (%js-get node "type")) '("object")))
+      ((loop for key in +object-keywords+
+               thereis (nth-value 1 (gethash key node)))
+       t)
+      ((%js-get node "$ref")
+       (let ((target (funcall lookup (%js-get node "$ref"))))
+         (or (null target) (object-p target))))
+      ((%js-get node "allOf") (some #'object-p (%js-get node "allOf")))
+      (t (let ((alternatives (or (%js-get node "anyOf") (%js-get node "oneOf"))))
+           (and alternatives (every #'object-p alternatives)))))))
+
+(defun %ref-lookup (ctx)
+  (lambda (ref) (values (%ref-entry ref ctx))))
+
+(defun %inline-entry (ref ctx)
+  "The definition a REF is written inline for → (values node key), or NIL when
+   REF leads to a class."
+  (multiple-value-bind (node key) (%ref-entry ref ctx)
+    (and key
+         (not (object-schema-p node (%ref-lookup ctx)))
+         (values node key))))
 
 (defun %def-node (ctx name)
   (let ((sym (%name-symbol name ctx))
@@ -294,17 +388,36 @@ another schema of the document has it (#52)."
                  (coerce one-of 'list))))
         (find-class sym)))))
 
+(defun %alias-target (ctx node)
+  "The class name NODE, only a $ref to an object schema, stands for, else NIL."
+  (let ((ref (%plain-ref node)))
+    (when (and ref
+               (or (%root-ref-p ref) (nth-value 1 (%ref-entry ref ctx)))
+               (object-schema-p node (%ref-lookup ctx)))
+      (resolve-ref ref ctx))))
+
 (defun %fill-class (ctx name node &key supers)
-  (let ((class (%fill-class-1 ctx name node :supers supers)))
-    (when (and class (hash-table-p node))
-      (setf (gethash class *class-sources*) node))
-    (when class
-      (if (and (needs-validator-p node) (compile-ctx-validator ctx))
-          (setf (gethash class *class-validators*)
-                (validator-for-node (compile-ctx-validator ctx) node))
-          ;; the class may be an earlier definition's, redefined
-          (remhash class *class-validators*)))
-    class))
+  (let ((sym (%name-symbol name ctx))
+        (target (%alias-target ctx node)))
+    (cond
+      ;; the root under the name of the definition it refers to: filled as that
+      ((and target (eq target sym)) (find-class sym))
+      (target
+       (setf (gethash sym (compile-ctx-filled ctx)) node)
+       (remove-schema sym)
+       (setf (find-class sym) (find-class target)))
+      (t
+       (let ((class (%fill-class-1 ctx name node :supers supers)))
+         (when class
+           (when (hash-table-p node)
+             (setf (gethash class *class-sources*) node))
+           (if (and (compile-ctx-validator ctx)
+                    (needs-validator-p node :lookup (%ref-lookup ctx)))
+               (setf (gethash class *class-validators*)
+                     (validator-for-node (compile-ctx-validator ctx) node))
+               ;; the class may be an earlier definition's, redefined
+               (remhash class *class-validators*)))
+         class)))))
 
 (defun %fill-class-1 (ctx name node &key supers)
   (when (tagged-node-p node)
@@ -347,10 +460,10 @@ another schema of the document has it (#52)."
          (ctx (make-compile-ctx :package package
                                 :owner (if (stringp id) id (gensym "SCHEMA-DOCUMENT"))
                                 :root-name (%name-symbol name (make-compile-ctx :package package))
-                                :root-node table
-                                :validator (and (needs-validator-p table :deep t)
-                                                (%document-validator table draft)))))
+                                :root-node table)))
     (register-defs ctx table)
+    (when (needs-validator-p table :deep t :lookup (%ref-lookup ctx))
+      (setf (compile-ctx-validator ctx) (%document-validator table draft)))
     ;; refuse a clash before any class changes
     (%claim-class ctx (compile-ctx-root-name ctx) table)
     (maphash (lambda (k v) (%claim-class ctx (%name-symbol k ctx) v))
@@ -382,14 +495,23 @@ another schema of the document has it (#52)."
     "items" "format" "readOnly" "writeOnly" "examples" "deprecated")
   "Keywords COMPILE-SCHEMA turns into schema-class slots and types.")
 
-(defun needs-validator-p (node &key deep)
+(defun needs-validator-p (node &key deep lookup)
   "True when NODE (or, with DEEP, any schema under it) uses a keyword
-   the CLOS mapping cannot express."
-  (labels ((walk (n)
+   the CLOS mapping cannot express. LOOKUP (see OBJECT-SCHEMA-P): a $ref counts
+   when it is written inline or has keywords beside it."
+  (labels ((ref-p (n)
+             (let* ((ref (gethash "$ref" n))
+                    (target (and lookup (stringp ref) (funcall lookup ref))))
+               (cond ((null lookup) nil)
+                     (target (or (not (%plain-ref n))
+                                 (not (object-schema-p target lookup))))
+                     (t (and (%root-ref-p ref) (not (%plain-ref n)))))))
+           (walk (n)
              (when (hash-table-p n)
                (loop for k being the hash-keys of n using (hash-value v)
                      thereis
                      (cond
+                       ((string= k "$ref") (ref-p n))
                        ((string= k "oneOf") (not (hash-table-p (gethash "discriminator" n))))
                        ((string= k "additionalProperties") (hash-table-p v))
                        ((string= k "items") (or (and (vectorp v) (not (stringp v)))
