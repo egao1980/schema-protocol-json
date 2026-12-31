@@ -257,7 +257,10 @@
     ("const-false" nil "{'const':false}" ("false") ("true" "0" "null" "'x'" "[]"))
     ("const-true" nil "{'const':true}" ("true") ("false" "1"))
     ("const-null" nil "{'const':null}" ("null") ("false" "0"))
-    ("anyOf-const-false" nil "{'anyOf':[{'const':false},{'type':'integer'}]}" ("false" "3") ("true" "null"))))
+    ("anyOf-const-false" nil "{'anyOf':[{'const':false},{'type':'integer'}]}" ("false" "3") ("true" "null"))
+    ;; schema-protocol#59: 3 is no object, so the second alternative gets its turn
+    ("anyOf-object-or-integer" nil "{'anyOf':[{'type':'object','properties':{'v':{'type':'integer','multipleOf':2}}},{'type':'integer'}]}"
+     ("3" "{'v':2}") ("{'v':3}" "'x'"))))
 
 (deftest-parametrize reference-to-a-definition
     ((name draft entry good bad) :ids (mapcar #'first *value-entries*)
@@ -273,6 +276,13 @@
             (ok (equal '(:accepted) (verdicts doc)) (format nil "~A accepts ~A" name doc)))
           (dolist (doc bad)
             (ok (equal '(:rejected) (verdicts doc)) (format nil "~A rejects ~A" name doc))))))))
+
+(deftest any-of-alternative-that-fails-its-validator
+  ;; #60: {'v':3} fails the validator of the first alternative and matches the
+  ;; second. The entry for *VALUE-ENTRIES* once schema-protocol#62 is out:
+  ;; ("anyOf-trial" nil "{'anyOf':[{'type':'object','properties':{'v':{'type':'integer','multipleOf':2}}},{'type':'object','properties':{'v':{'type':'integer'}}}]}"
+  ;;  ("{'v':3}" "{'v':2}") ("{'v':'x'}"))
+  (skip "waits for schema-protocol#62: a validator error ends the trial of anyOf"))
 
 (deftest-parametrize alias-class
     ((defs) :ids ("defs" "definitions")
