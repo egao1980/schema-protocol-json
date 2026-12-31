@@ -3,7 +3,7 @@
   :description "JSON Schema parse/generate/validate for schema-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "schema-protocol" "0.10.2") "closer-mop" "cl-ppcre"
+  :depends-on ((:version "schema-protocol" "0.10.3") "closer-mop" "cl-ppcre"
                (:version "quri" "0.7.3") (:version "json-protocol" "0.22.0")
                ;; The protocol only: the application chooses the Unicode backend (#54).
                (:version "unicode-protocol" "0.2.0")

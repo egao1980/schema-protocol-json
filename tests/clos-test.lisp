@@ -413,6 +413,50 @@
        (ok (eq :accepted (%verdict class (%json* "{'x':1}"))))
        (ok (eq :rejected (%verdict class (%json* "{}"))))))))
 
+(defparameter *literal-entries*
+  '(("const-string" nil "{'const':'x'}" ("'x'") ("'X'" "null" "[]"))
+    ("enum-string" nil "{'enum':['x','y']}" ("'x'" "'y'") ("'X'" "'z'"))
+    ("enum-false" nil "{'enum':[false]}" ("false") ("true" "null" "'nil'" "0" "[]"))
+    ("enum-names-of-literals" nil "{'enum':['null','t','nil']}" ("'null'" "'t'" "'nil'") ("null" "true" "false"))
+    ("enum-literals" nil "{'enum':['a',null,true]}" ("'a'" "null" "true") ("false" "'null'" "'t'"))
+    ("const-null-name" nil "{'const':null}" ("null") ("'null'"))
+    ("const-false-name" nil "{'const':false}" ("false") ("'nil'"))
+    ("const-true-name" nil "{'const':true}" ("true") ("'t'"))
+    ("const-number" nil "{'const':1}" ("1" "1.0") ("2" "'1'" "true"))
+    ("enum-number" nil "{'enum':[1,2.5]}" ("1" "1.0" "2.5") ("2"))
+    ("const-array" nil "{'const':[1,{'a':2}]}" ("[1,{'a':2}]") ("[1]" "[1,{'a':3}]"))
+    ("const-object" nil "{'const':{'a':1}}" ("{'a':1}") ("{'a':2}" "{}"))
+    ("enum-mixed" nil "{'enum':[[1],{'a':1},'x']}" ("[1]" "{'a':1}" "'x'") ("[2]" "{'a':2}" "'X'"))
+    ("const-of-another-type" nil "{'type':'integer','const':'x'}" () ("'x'" "1"))
+    ("enum-partly-of-the-type" nil "{'type':'string','enum':[1,'a']}" ("'a'") ("1" "'b'"))
+    ("enum-nullable" nil "{'type':['string','null'],'enum':['a',null]}" ("'a'" "null") ("'b'"))
+    ("const-and-enum" nil "{'const':'a','enum':['b','a']}" ("'a'") ("'b'"))
+    ("const-outside-enum" nil "{'const':'a','enum':['b']}" () ("'a'" "'b'"))
+    ("const-beside-anyOf" nil "{'const':'x','anyOf':[{'type':'integer'}]}" () ("'x'" "1"))
+    ("enum-in-items" nil "{'type':'array','items':{'enum':['x',1]}}" ("['x',1]") ("['X']" "[2]"))
+    ("enum-in-anyOf" nil "{'anyOf':[{'enum':[false]},{'enum':[[1]]}]}" ("false" "[1]") ("true" "[]"))
+    ("enum-of-objects" nil "{'type':'object','properties':{'a':{'type':'integer'}},'enum':[{'a':1}]}"
+     ("{'a':1}") ("{'a':2}" "{}"))
+    ("const-of-objects" nil "{'type':'object','const':{'a':1}}" ("{'a':1}") ("{'a':2}" "{}"))))
+
+(deftest-parametrize const-and-enum
+    ((name draft entry good bad) :ids (mapcar #'first *literal-entries*)
+     :rows *literal-entries*)
+  (%check-entries name draft entry good bad))
+
+(deftest union-with-numeric-tags
+  (%call-with-package
+   (lambda (package)
+     (let ((class (compile-schema (%json* "{'oneOf':[
+  {'title':'one','type':'object','properties':{'k':{'const':1},'a':{'type':'string'}},'required':['k','a']},
+  {'title':'two','type':'object','properties':{'k':{'enum':[2,3]},'b':{'type':'string'}},'required':['k','b']}],
+  'discriminator':{'propertyName':'k'}}")
+                                  :name "doc" :package package)))
+       (dolist (doc '("{'k':1,'a':'x'}" "{'k':2,'b':'x'}" "{'k':3,'b':'x'}"))
+         (ok (eq :accepted (%verdict class (%json* doc))) doc))
+       (dolist (doc '("{'k':2,'a':'x'}" "{'k':1,'b':'x'}" "{'k':4,'a':'x','b':'x'}"))
+         (ok (eq :rejected (%verdict class (%json* doc))) doc))))))
+
 (deftest union-variant-through-an-alias
   (%call-with-package
    (lambda (package)

@@ -165,6 +165,33 @@ COMMON-LISP, or none"
 (defvar *inlining* '()
   "Definitions NODE-TYPE-SPEC is writing inline: one inside itself has no finite type.")
 
+(defun %has-type-p (node type)
+  "True when TYPE is among the types NODE names. No type at all is NIL."
+  (and (member type (normalize-type-list (%js-get node "type")) :test #'string-equal)
+       t))
+
+(defun %literal-spec (node)
+  "The slot type of NODE's const or enum, and as second value whether it is all
+   there is to check. NIL when no slot type says it: arrays and objects are compared
+   by content, a literal may be none of NODE's types (#61). A number is a REAL range
+   of one value, as 1 equals 1.0; the validator keeps it a const for EMIT."
+  (multiple-value-bind (const const-p) (gethash "const" node)
+    (multiple-value-bind (enum enum-p) (gethash "enum" node)
+      (let ((literals (if const-p (list const) (coerce enum 'list))))
+        (flet ((mapped-p (literal)
+                 (and (typep literal '(or string real (member nil t :null)))
+                      (or (null (%js-get node "type"))
+                          (%has-type-p node (json-type-of literal))
+                          (and (realp literal) (%has-type-p node "number"))))))
+          (when (and (not (eq const-p enum-p)) (every #'mapped-p literals))
+            (let ((numbers (remove-if-not #'realp literals))
+                  (names (remove-if #'realp literals)))
+              (cond ((null numbers)
+                     (values (if const-p `(eql ,const) `(member ,@names)) t))
+                    (t (values `(or ,@(and names `((member ,@names)))
+                                    ,@(mapcar (lambda (n) `(real ,n ,n)) numbers))
+                               nil))))))))))
+
 (defun node-type-spec (node ctx &key name-hint)
   (cond
     ((eq node t) t)
@@ -181,16 +208,14 @@ COMMON-LISP, or none"
                    ((member entry *inlining* :test #'eq) t)
                    (t (let ((*inlining* (cons entry *inlining*)))
                         (node-type-spec entry ctx :name-hint key)))))
-           (let ((const (%js-get node "const"))
-                 (enum (%js-get node "enum"))
+           (let ((literal (%literal-spec node))
                  ;; oneOf maps to (or …); exactly-one is enforced by the
                  ;; delegated validator (see NEEDS-VALIDATOR-P)
                  (any-of (or (%js-get node "anyOf") (%js-get node "oneOf")))
                  (disc (%js-get node "discriminator"))
                  (types (normalize-type-list (%js-get node "type"))))
              (cond
-               ((nth-value 1 (gethash "const" node)) `(eql ,const)) ; false is NIL
-               (enum `(member ,@(coerce enum 'list)))
+               (literal literal)
                ((and (hash-table-p disc) any-of)
                 (let ((n (%nested-name ctx (or name-hint (gentemp "UNION" (compile-ctx-package ctx)))
                                        node)))
@@ -575,11 +600,6 @@ another schema of the document has it (#52)."
   "Keywords PROPERTY-SLOT turns into options of the slot: they check the slot's
    own value, nothing in its items or anyOf (#60).")
 
-(defun %has-type-p (node type)
-  "True when TYPE is among the types NODE names. No type at all is NIL."
-  (and (member type (normalize-type-list (%js-get node "type")) :test #'string-equal)
-       t))
-
 (defun %object-mapped-p (node class)
   "True when a class checks the properties of NODE, no union: NODE is the schema of a
    CLASS, or a slot type that NODE-TYPE-SPEC makes a class for (#61)."
@@ -610,7 +630,7 @@ another schema of the document has it (#52)."
              ;; mapped as the type of a slot, and only without a type of its own (#60)
              (and (not (hash-table-p (gethash "discriminator" n)))
                   (or (eq place :class)
-                      (loop for key in '("type" "properties" "required" "items")
+                      (loop for key in '("type" "properties" "required" "items" "const" "enum")
                               thereis (nth-value 1 (gethash key n))))))
            (walk (n place) ; :CLASS, :SLOT, or :BELOW, in the items or anyOf of a slot
              (when (hash-table-p n)
@@ -642,6 +662,8 @@ another schema of the document has it (#52)."
                              (loop with place = (if (string= k "properties") :slot :class)
                                    for sub being the hash-values of v
                                    thereis (walk sub place))))
+                       ((member k '("const" "enum") :test #'string=)
+                        (or (eq place :class) (not (nth-value 1 (%literal-spec n)))))
                        ((string= k "anyOf")
                         (and (vectorp v)
                              (or (any-of-p n place)
