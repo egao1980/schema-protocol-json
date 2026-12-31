@@ -63,28 +63,57 @@
     ("Cn" :cn) ("Unassigned" :cn))
   "ECMA-262 General_Category names (long, short, aliases) → categories.")
 
+(defun %unicode-backend-p ()
+  (or unicode-protocol:*unicode-backend* (unicode-protocol:default-unicode-backend)))
+
+(defun %unicode-unavailable (feature)
+  "Signal that FEATURE needs a Unicode backend. Returns what USE-VALUE supplies."
+  (restart-case (error 'json-schema-unicode-unavailable :feature feature)
+    (use-value (value)
+      :report "Supply the answer (for \\p{…}, a predicate of a character)."
+      :interactive (lambda ()
+                     (format *query-io* "Value (evaluated): ")
+                     (finish-output *query-io*)
+                     (list (eval (read *query-io*))))
+      value)))
+
+(defun %split-property (name)
+  "\\p{KEY=VALUE} or \\p{VALUE} → (values key-or-NIL value)."
+  (let ((eq (position #\= name)))
+    (values (and eq (subseq name 0 eq))
+            (if eq (subseq name (1+ eq)) name))))
+
+(defun %property-categories (name)
+  "The General_Category keywords \\p{NAME} stands for, or NIL. Needs no backend."
+  (multiple-value-bind (key value) (%split-property name)
+    (when (or (null key) (member key '("General_Category" "gc") :test #'string=))
+      (cdr (assoc value +general-categories+ :test #'string=)))))
+
 (defun %property-predicate (name)
-  "\\p{NAME} → predicate through unicode-protocol (General_Category, Script)."
-  (let* ((eq (position #\= name))
-         (key (and eq (subseq name 0 eq)))
-         (value (if eq (subseq name (1+ eq)) name)))
-    (cond
-      ((or (null key) (member key '("General_Category" "gc") :test #'string=))
-       (let ((cats (cdr (assoc value +general-categories+ :test #'string=))))
-         (when cats
-           (lambda (ch)
-             (member (unicode-protocol:general-category ch) cats)))))
-      ((member key '("Script" "sc" "Script_Extensions" "scx") :test #'string=)
-       (let ((script (find-symbol (string-upcase (substitute #\- #\_ value)) :keyword)))
-         ;; never intern a name from a schema (#33); unknown → NIL → pattern error
-         (when script
-           (lambda (ch)
-             (eq (unicode-protocol:int-property ch :script) script))))))))
+  "\\p{NAME} → predicate through unicode-protocol (General_Category, Script).
+Without a Unicode backend signals JSON-SCHEMA-UNICODE-UNAVAILABLE."
+  (multiple-value-bind (key value) (%split-property name)
+    (let ((cats (%property-categories name))
+          (script-p (member key '("Script" "sc" "Script_Extensions" "scx") :test #'equal)))
+      (cond
+        ((not (or cats script-p)) nil)
+        ((not (%unicode-backend-p))
+         (%unicode-unavailable (format nil "\\p{~A}" name)))
+        (cats
+         (lambda (ch)
+           (member (unicode-protocol:general-category ch) cats)))
+        (t
+         (let ((script (find-symbol (string-upcase (substitute #\- #\_ value)) :keyword)))
+           ;; never intern a name from a schema (#33); unknown → NIL → pattern error
+           (when script
+             (lambda (ch)
+               (eq (unicode-protocol:int-property ch :script) script)))))))))
 
 (defvar *regex-property-resolver* #'%property-predicate
   "Function NAME → predicate (character → boolean) for \\p{NAME}, or NIL.
    Bound as cl-ppcre's *PROPERTY-RESOLVER* while scanners are created.
-   The default asks unicode-protocol (General_Category and Script).")
+   The default asks unicode-protocol (General_Category and Script), so it needs
+   a Unicode backend, which the application loads.")
 
 (defun %read-hex (pattern start count)
   (when (<= (+ start count) (length pattern))
@@ -279,23 +308,26 @@
     (t (cons (first tree) (mapcar #'%count-steps (rest tree))))))
 
 (defun compile-ecma-regex (pattern)
-  "ECMA-262 PATTERN → cl-ppcre scanner. Signals JSON-SCHEMA-REGEX-ERROR.
+  "ECMA-262 PATTERN → cl-ppcre scanner. Signals JSON-SCHEMA-REGEX-ERROR, or
+   JSON-SCHEMA-UNICODE-UNAVAILABLE for a \\p{…} with no Unicode backend.
    Callers cache scanners per compiled validator."
-  (handler-case
-      (let* ((user (or *regex-property-resolver* cl-ppcre:*property-resolver*))
-             (cl-ppcre:*allow-named-registers* t)
-             (cl-ppcre:*property-resolver*
-               (lambda (name)
-                 (or (%internal-property name)
-                     (and user (funcall user name))
-                     (error 'json-schema-regex-error
-                            :pattern pattern
-                            :cause (format nil "unknown property \\p{~A}" name))))))
-        (cl-ppcre:create-scanner
-         (%count-steps (cl-ppcre:parse-string (ecma-regex->ppcre pattern)))))
-    (json-schema-regex-error (e) (error e))
-    (error (e)
-      (error 'json-schema-regex-error :pattern pattern :cause e))))
+  ;; HANDLER-BIND: the USE-VALUE restart of the second one must stay alive
+  (handler-bind
+      ((error (lambda (e)
+                (unless (typep e '(or json-schema-regex-error
+                                   json-schema-unicode-unavailable))
+                  (error 'json-schema-regex-error :pattern pattern :cause e)))))
+    (let* ((user (or *regex-property-resolver* cl-ppcre:*property-resolver*))
+           (cl-ppcre:*allow-named-registers* t)
+           (cl-ppcre:*property-resolver*
+             (lambda (name)
+               (or (%internal-property name)
+                   (and user (funcall user name))
+                   (error 'json-schema-regex-error
+                          :pattern pattern
+                          :cause (format nil "unknown property \\p{~A}" name))))))
+      (cl-ppcre:create-scanner
+       (%count-steps (cl-ppcre:parse-string (ecma-regex->ppcre pattern)))))))
 
 (defun regex-match-p (scanner string)
   ;; cl-ppcre recurses once per iteration of a repeated group whose body is

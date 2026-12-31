@@ -4,7 +4,7 @@ JSON Schema for [`schema-protocol`](https://github.com/egao1980/schema-protocol)
 
 | System | Role | OCI |
 |--------|------|-----|
-| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.8.7** |
+| `schema-protocol-json` (`stack-schema-json`) | Validator + emit + load + compile → CLOS schema-class | **0.9.0** |
 | `schema-protocol-json/formats` | Built-in `format` checkers on stack libraries | same package |
 | `schema-protocol-json/http` | Opt-in `http-resolver` for remote `$ref` (http-protocol) | same package |
 
@@ -52,6 +52,25 @@ Remote documents over HTTP(S) are opt-in: load `schema-protocol-json/http` and p
                                                   :max-bytes (* 1024 1024)))
 ```
 
+### Unicode backend
+
+Since 0.9.0 this library depends on `unicode-protocol` only and loads no Unicode backend ([#54](https://github.com/egao1980/schema-protocol-json/issues/54)). Your application chooses one in its own `:depends-on`: [`cl-stack-unicode`](https://github.com/egao1980/cl-stack-unicode) picks the best one for the Lisp (ICU, then the implementation's tables, then cl-unicode), or name a `unicode-backend-*` system.
+
+```lisp
+(defsystem "my-app"
+  :depends-on ("schema-protocol-json" "cl-stack-unicode"))
+```
+
+Only these need one. Without it they signal `json-schema-unicode-unavailable`, because either answer could be wrong; everything else works the same.
+
+| What | Signalled when |
+|------|----------------|
+| `\p{…}` / `\P{…}` in `pattern`, `patternProperties` | the schema is compiled (`compile-validator`, `compile-schema`) |
+| asserted `hostname` with an `xn--` label; asserted `idn-hostname` with an `xn--` label or a non-ASCII character | the value is validated |
+| asserted `regex` on a pattern with `\p{Script=…}` | the value is validated |
+
+`use-value` supplies the answer: a predicate of a character for `\p{…}`, true or false for a format. A `*regex-property-resolver*` of your own needs no backend.
+
 ### Untrusted schemas and instances
 
 Errors are conditions with restarts:
@@ -62,13 +81,14 @@ Errors are conditions with restarts:
 | `json-schema-unknown-dialect` | `$schema` is neither standard nor registered | `use-value` (a draft keyword) |
 | `json-schema-unknown-vocabulary` | a meta-schema requires an unknown vocabulary | `continue` |
 | `json-schema-invalid-schema` / `json-schema-regex-error` | bad keyword value / pattern | — |
+| `json-schema-unicode-unavailable` | a pattern or format needs Unicode data and no backend is loaded (above) | `use-value` |
 | `json-schema-limit-error` | evaluation nested deeper than `:max-depth` (`*max-evaluation-depth*`, 512); a pattern that backtracks past `*max-regex-steps*` (limit `:regex-steps`); a repeated group whose recursion runs out of stack on a long string (limit `:regex-stack`, 0.6.1); a remote body over `:max-bytes` | — |
 | `json-schema-class-clash` | `compile-schema` would redefine a class another schema made under the same name | `continue` (redefine) |
 | `json-schema-ref-cycle` | a `$ref` chain applies the same schema to the same value again | — |
 
 ### Regular expressions
 
-Patterns are ECMA-262 (`u` flag). They run on cl-ppcre after a translation step: `\d` `\w` `\s` `\b` use the ECMA sets (`\d` is ASCII only, `\s` includes the Unicode spaces), `.` stops at line terminators, `$` means end of input (no "before a final newline"), `\uXXXX` / `\u{…}` / surrogate pairs become the code point, `\cX` / `\0` / `\v` become control characters, and `\p{…}` / `\P{…}` (General_Category and Script) are answered by `unicode-protocol` (an unknown script name is a pattern error). Since 0.7.0 the backend comes from `cl-stack-unicode`: ICU where cl-stack-icu has natives, else the Lisp's own tables, else cl-unicode ([cl-stack#932](https://github.com/egao1980/cl-stack/issues/932)). Inside brackets `\D` `\W` `\S` are the ECMA complements too. Repeated groups that can backtrack count steps: past `*max-regex-steps*` (1,000,000, plus 64 per character; `nil` turns it off) the match signals `json-schema-limit-error`. cl-ppcre recurses once per iteration of a group that is not a single character (`^(ab|c)*$`), so a long enough string runs the stack out: the match signals `json-schema-limit-error` with limit `:regex-stack` instead of a storage condition. Not covered: ECMA-only syntax cl-ppcre rejects (for example a lone `{`), and Perl-only syntax cl-ppcre accepts where ECMA would refuse.
+Patterns are ECMA-262 (`u` flag). They run on cl-ppcre after a translation step: `\d` `\w` `\s` `\b` use the ECMA sets (`\d` is ASCII only, `\s` includes the Unicode spaces), `.` stops at line terminators, `$` means end of input (no "before a final newline"), `\uXXXX` / `\u{…}` / surrogate pairs become the code point, `\cX` / `\0` / `\v` become control characters, and `\p{…}` / `\P{…}` (General_Category and Script) are answered by `unicode-protocol` (an unknown script name is a pattern error). They need a [Unicode backend](#unicode-backend), which your application loads. Inside brackets `\D` `\W` `\S` are the ECMA complements too. Repeated groups that can backtrack count steps: past `*max-regex-steps*` (1,000,000, plus 64 per character; `nil` turns it off) the match signals `json-schema-limit-error`. cl-ppcre recurses once per iteration of a group that is not a single character (`^(ab|c)*$`), so a long enough string runs the stack out: the match signals `json-schema-limit-error` with limit `:regex-stack` instead of a storage condition. Not covered: ECMA-only syntax cl-ppcre rejects (for example a lone `{`), and Perl-only syntax cl-ppcre accepts where ECMA would refuse.
 
 ### format
 
@@ -93,11 +113,13 @@ Patterns are ECMA-262 (`u` flag). They run on cl-ppcre after a translation step:
 
 | Draft | Required | `optional/` | format-assertion cases, with `/formats` |
 |-------|----------|-------------|-----------------------------------|
-| 2020-12 | **1319 / 1319** | 192 / 206 | 680 / 763 |
-| 2019-09 | **1292 / 1292** | 173 / 187 | 676 / 751 |
-| draft-07 | **972 / 972** | 134 / 152 | 608 / 683 |
+| 2020-12 | **1319 / 1319** | 192 / 206 | 683 / 763 |
+| 2019-09 | **1292 / 1292** | 173 / 187 | 679 / 751 |
+| draft-07 | **972 / 972** | 134 / 152 | 611 / 683 |
 | draft-06 | **878 / 878** | 103 / 112 | 293 / 340 |
 | draft-04 | **672 / 672** | 100 / 107 | 223 / 239 |
+
+Measured with `cl-stack-unicode` loaded. Without a Unicode backend 9 required 2020-12 tests (`pattern.json`, `patternProperties.json`: `\p{Letter}`) and 108 optional ones (`ecmascript-regex`, `format-hostname`, `format-idn-hostname`) signal `json-schema-unicode-unavailable`; no result is different otherwise.
 
 Skipped: none. Optional gaps:
 

@@ -1,15 +1,13 @@
 (defsystem "schema-protocol-json"
-  :version "0.8.7"
+  :version "0.9.0"
   :description "JSON Schema parse/generate/validate for schema-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "schema-protocol" "0.10.2") "closer-mop" "cl-ppcre"
                (:version "quri" "0.7.3") (:version "json-protocol" "0.22.0")
+               ;; The protocol only: the application chooses the Unicode backend (#54).
                (:version "unicode-protocol" "0.2.0")
-               (:version "json-patch" "0.1.0")
-               ;; The best Unicode backend for this Lisp: ICU where cl-stack-icu has
-               ;; natives, else the implementation's tables, else cl-unicode (cl-stack#932).
-               (:version "cl-stack-unicode" "0.1.0"))
+               (:version "json-patch" "0.1.0"))
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -39,8 +37,8 @@
   :depends-on ("schema-protocol-json"
                (:version "datetime-protocol" "0.7.0")
                (:version "ip-protocol" "0.1.1")
-               (:version "cl-stack-idna" "0.4.0")
-               (:version "cl-stack-unicode" "0.1.0")
+               ;; 0.6.0: loads no Unicode backend, ASCII names need none (cl-stack-idna#16)
+               (:version "cl-stack-idna" "0.6.0")
                (:version "mail-protocol" "0.4.0"))
   :pathname "src"
   :components ((:file "formats-stack")))
@@ -56,6 +54,8 @@
 (defsystem "schema-protocol-json/tests"
   :depends-on ("schema-protocol-json" "schema-protocol-json/formats"
                "schema-protocol-json/http"
+               ;; the application chooses the Unicode backend; here the tests do (#54)
+               (:version "cl-stack-unicode" "0.1.2")
                (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
@@ -64,6 +64,7 @@
                (:file "validate-test")
                (:file "validator-test")
                (:file "formats-test")
+               (:file "unicode-test")
                (:file "clos-test")
                (:file "suite")
                (:file "node-export")

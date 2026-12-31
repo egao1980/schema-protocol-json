@@ -32,6 +32,14 @@
                      (json-schema-regex-error-pattern c)
                      (json-schema-error-cause c)))))
 
+(define-condition json-schema-unicode-unavailable (json-schema-error)
+  ((feature :initarg :feature :reader json-schema-unicode-unavailable-feature))
+  (:report (lambda (c s)
+             (format s "~A needs Unicode data and no Unicode backend is loaded: add cl-stack-unicode or a unicode-backend-* system to your application"
+                     (json-schema-unicode-unavailable-feature c))))
+  (:documentation "FEATURE (a \\p{…} of a pattern, or a format with its value) cannot be
+answered without a Unicode backend. The schema and the instance are not at fault."))
+
 (define-condition json-schema-class-clash (json-schema-error)
   ((name :initarg :name :reader json-schema-class-clash-name))
   (:report (lambda (c s)
