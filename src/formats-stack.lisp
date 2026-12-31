@@ -57,10 +57,19 @@
        (member (char-code (char string (1- (length string))))
                '(#x2E #x3002 #xFF0E #xFF61))))
 
+(defun %idna-name-p (format string &rest options)
+  "STRING converts with cl-stack-idna. A name that needs Unicode data when no
+backend is loaded is neither valid nor invalid: JSON-SCHEMA-UNICODE-UNAVAILABLE."
+  (handler-case (progn (apply #'cl-stack-idna:to-ascii string :check-contexto-p t options) t)
+    (cl-stack-idna:idna-error () nil)
+    (error ()
+      (and (not (%unicode-backend-p))
+           (%unicode-unavailable (format nil "format ~S of ~S" format string))))))
+
 (defun %check-idn-hostname (string)
   (and (plusp (length string))
        (not (%trailing-stop-p string))
-       (%parses-p (cl-stack-idna:to-ascii string :check-contexto-p t))))
+       (%idna-name-p "idn-hostname" string)))
 
 (defun %ldh-label-p (label)
   "RFC 1123 label: 1-63 letters, digits and hyphens, no hyphen at either end."
@@ -77,8 +86,7 @@
   ;; are still decoded and checked
   (and (<= 1 (length string) 253)
        (every #'%ldh-label-p (uiop:split-string string :separator "."))
-       (%parses-p (cl-stack-idna:to-ascii string :check-contexto-p t
-                                                 :check-hyphens-p nil))))
+       (%idna-name-p "hostname" string :check-hyphens-p nil)))
 
 (defun %check-idn-email (string)
   (handler-case
@@ -125,7 +133,14 @@
 ;;; regex / uuid ------------------------------------------------------------------------
 
 (defun %check-regex (string)
-  (%parses-p (compile-ecma-regex string) json-schema-regex-error))
+  ;; a General_Category name is known without Unicode data; the matches are not asked for
+  (let* ((resolver (or *regex-property-resolver* cl-ppcre:*property-resolver*))
+         (*regex-property-resolver*
+           (lambda (name)
+             (if (%property-categories name)
+                 (constantly nil)
+                 (and resolver (funcall resolver name))))))
+    (%parses-p (compile-ecma-regex string) json-schema-regex-error)))
 
 (defvar *uuid-scanner* nil)
 

@@ -121,6 +121,8 @@
            #:pattern-predicate
            #:needs-validator-p
            #:*max-regex-steps*
-           #:json-schema-class-clash))
+           #:json-schema-class-clash
+           #:json-schema-unicode-unavailable
+           #:json-schema-unicode-unavailable-feature))
 
 (in-package #:schema-protocol-json)
